@@ -774,20 +774,26 @@ local function teleportDirectToX(th, spot, doJump)
         end
     end
 
-    -- Pindahkan seluruh model karakter tepat ke atas X (tanpa Anchor)
+    -- Teleport 5 stud di samping X, lalu biarkan Humanoid jalan masuk ke titik X (~0.3 detik)
     hrp.Anchored = false
-    char:PivotTo(CFrame.new(spot + Vector3.new(0, 3, 0)))
-    task.wait(0.1)
+    local startPos = spot + Vector3.new(5, 3, 0)
+    char:PivotTo(CFrame.new(startPos))
+    task.wait(0.15)
 
-    -- Simulasikan input jalan singkat otomatis biar server langsung sync posisi (AFK-friendly)
     local hum = char:FindFirstChildOfClass("Humanoid")
     if hum then
         if doJump then hum.Jump = true end
-        hum:Move(Vector3.new(1, 0, 0), false)
-        task.wait(0.25)
-        hum:Move(Vector3.new(-1, 0, 0), false)
-        task.wait(0.25)
-        hum:Move(Vector3.zero, false)
+        hum:MoveTo(spot)
+        local t = 0
+        while t < 1.2 and autoTreasureEnabled do
+            hrp = getHRP()
+            if not hrp or Vector3.new(hrp.Position.X - spot.X, 0, hrp.Position.Z - spot.Z).Magnitude <= 2.5 then
+                break
+            end
+            hum:MoveTo(spot)
+            task.wait(0.1)
+            t = t + 0.1
+        end
         task.wait(0.15)
     else
         task.wait(0.4)
