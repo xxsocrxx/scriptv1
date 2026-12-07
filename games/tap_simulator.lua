@@ -63,132 +63,70 @@ FarmTab:CreateToggle({
     end,
 })
 
---// Auto Rebirth (Best Rebirth via RebirthController + Selectable)
-local RebirthServiceRE = game:GetService("ReplicatedStorage").RemoteServices.RebirthService.RE
-local RebirthRequested = RebirthServiceRE.RebirthRequested
-
-local okRCfg, RebirthConfig = pcall(function()
-    return require(game:GetService("ReplicatedStorage").Shared.Progression.RebirthConfig)
-end)
-local okBtnCfg, RebirthButtonConfig = pcall(function()
-    return require(game:GetService("ReplicatedStorage").Shared.Progression.RebirthButtonConfig)
-end)
+--// Auto Best Rebirth (1 Toggle — Selalu tunggu & rebirth di opsi tertinggi yang terbuka)
+local RebirthRequested = game:GetService("ReplicatedStorage").RemoteServices.RebirthService.RE.RebirthRequested
 local okRCtrl, RebirthController = pcall(function()
     return require(game:GetService("ReplicatedStorage").Controllers.Game.RebirthController)
 end)
 
-local function formatShortRebirth(n)
-    n = tonumber(n) or 0
-    if n >= 1e12 then
-        return (string.format("%.2fT", n / 1e12):gsub("%.?0+T$", "T"))
-    elseif n >= 1e9 then
-        return (string.format("%.2fB", n / 1e9):gsub("%.?0+B$", "B"))
-    elseif n >= 1e6 then
-        return (string.format("%.2fM", n / 1e6):gsub("%.?0+M$", "M"))
-    elseif n >= 1e3 then
-        return (string.format("%.1fK", n / 1e3):gsub("%.0K$", "K"))
-    end
-    return tostring(math.floor(n))
-end
+local autoBestRebirth = false
+local autoRebirthDelay = 0.5
 
-local rebirthMaxIndex = (okBtnCfg and type(RebirthButtonConfig) == "table" and tonumber(RebirthButtonConfig.MaximumLaunchOptions)) or 18
-local rebirthOptions = { "Best Rebirth" }
-local rebirthLabelToIndex = {}
-local rebirthAmountToIndex = {}
+local function getHighestUnlockedRebirthIndex()
+    local lp = game:GetService("Players").LocalPlayer
+    local pg = lp and lp:FindFirstChild("PlayerGui")
+    local optionsFolder = pg
+        and pg:FindFirstChild("RightHud")
+        and pg.RightHud:FindFirstChild("Main")
+        and pg.RightHud.Main:FindFirstChild("RightUI")
+        and pg.RightHud.Main.RightUI:FindFirstChild("Rebirths")
+        and pg.RightHud.Main.RightUI.Rebirths:FindFirstChild("List")
+        and pg.RightHud.Main.RightUI.Rebirths.List:FindFirstChild("Options")
 
-for i = 1, rebirthMaxIndex do
-    local amt = i
-    if okRCfg and type(RebirthConfig) == "table" and type(RebirthConfig.GetAmountFromIndex) == "function" then
-        local okA, val = pcall(RebirthConfig.GetAmountFromIndex, i)
-        if okA and type(val) == "number" then
-            amt = val
-        end
-    end
-    local label = "+" .. formatShortRebirth(amt) .. (amt == 1 and " Rebirth" or " Rebirths")
-    table.insert(rebirthOptions, label)
-    rebirthLabelToIndex[label] = i
-    rebirthAmountToIndex[amt] = i
-end
-
-local selectedRebirth = "Best Rebirth"
-local autoRebirthEnabled = false
-local autoRebirthDelay = 0.8
-
-local function getBestRebirthIndex()
-    if okRCtrl and type(RebirthController) == "table" and type(RebirthController.GetBestAffordableOption) == "function" then
-        local ok, btn, amt = pcall(RebirthController.GetBestAffordableOption)
-        if ok and btn then
-            local row = btn.Parent and btn.Parent.Parent
-            local idxFromName = row and tonumber(row.Name)
-            if idxFromName and idxFromName >= 1 then
-                return idxFromName
-            end
-            if type(amt) == "number" and rebirthAmountToIndex[amt] then
-                return rebirthAmountToIndex[amt]
+    local highestIdx = nil
+    if optionsFolder then
+        for _, row in ipairs(optionsFolder:GetChildren()) do
+            local idx = tonumber(row.Name)
+            if idx and row:IsA("GuiObject") and row.Visible then
+                -- Cek apakah row ini terkunci (ada icon Lock yang Visible)
+                local isLocked = false
+                for _, d in ipairs(row:GetDescendants()) do
+                    if d:IsA("GuiObject") and d.Visible and string.find(string.lower(d.Name), "lock") then
+                        isLocked = true
+                        break
+                    end
+                end
+                if not isLocked and (not highestIdx or idx > highestIdx) then
+                    highestIdx = idx
+                end
             end
         end
     end
-    return nil
+
+    -- Fallback kalau menu Rebirths belum ter-render sama sekali
+    if not highestIdx and okRCtrl and type(RebirthController) == "table" and type(RebirthController.GetBestAffordableOption) == "function" then
+        local ok, btn = pcall(RebirthController.GetBestAffordableOption)
+        if ok and btn and btn.Parent and btn.Parent.Parent then
+            highestIdx = tonumber(btn.Parent.Parent.Name)
+        end
+    end
+
+    return highestIdx or 1
 end
 
-FarmTab:CreateDropdown({
-    Name = "Select Rebirth",
-    Options = rebirthOptions,
-    Default = selectedRebirth,
-    Callback = function(option)
-        selectedRebirth = option
-    end,
-})
-
 FarmTab:CreateToggle({
-    Name = "Auto Rebirth",
-    Description = "Otomatis rebirth ke opsi terbaik yang mampu dibeli",
+    Name = "Auto Best Rebirth",
+    Description = "Terus rebirth di opsi tertinggi yang terbuka (menunggu sampai coin cukup)",
     Default = false,
     Callback = function(enabled)
-        autoRebirthEnabled = enabled
+        autoBestRebirth = enabled
         if not enabled then return end
         task.spawn(function()
-            while autoRebirthEnabled do
-                local targetIdx
-                if selectedRebirth == "Best Rebirth" then
-                    targetIdx = getBestRebirthIndex()
-                else
-                    targetIdx = rebirthLabelToIndex[selectedRebirth]
-                end
-
-                if targetIdx then
-                    pcall(function()
-                        RebirthRequested:FireServer({ Index = targetIdx })
-                    end)
-                end
-                task.wait(autoRebirthDelay)
-            end
-        end)
-    end,
-})
-
-FarmTab:CreateToggle({
-    Name = "Auto Rebirth",
-    Description = "Best Rebirth menunggu sampai Taps cukup untuk tombol tertinggi",
-    Default = false,
-    Callback = function(enabled)
-        autoRebirthEnabled = enabled
-        lockedFallbackIdx = nil
-        if not enabled then return end
-        task.spawn(function()
-            while autoRebirthEnabled do
-                local targetIdx
-                if selectedRebirth == "Best Rebirth" then
-                    targetIdx = getBestUnlockedIndex()
-                else
-                    targetIdx = rebirthLabelToIndex[selectedRebirth]
-                end
-
-                if targetIdx then
-                    pcall(function()
-                        RebirthRequested:FireServer({ Index = targetIdx })
-                    end)
-                end
+            while autoBestRebirth do
+                local bestIdx = getHighestUnlockedRebirthIndex()
+                pcall(function()
+                    RebirthRequested:FireServer({ Index = bestIdx })
+                end)
                 task.wait(autoRebirthDelay)
             end
         end)
