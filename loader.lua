@@ -5,7 +5,7 @@
 
 local Players = game:GetService("Players")
 
-local BASE_URL = "https://raw.githubusercontent.com/xxsocrxx/script/refs/heads/main/"
+local BASE_URL = "https://raw.githubusercontent.com/xxsocrxx/scriptv1/refs/heads/main/"
 local UI_PATH = "ui.lua"
 
 local SupportedGames = {
