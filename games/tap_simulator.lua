@@ -302,7 +302,8 @@ end
 local selectedPortalLabel = portalOptions[1]
 local autoBuySelectedPortal = false
 local autoBuyAllPortals = false
-local autoPortalDelay = 1.5
+local autoPortalDelay = 2.5       -- jeda cek ulang / tunggu coin (detik)
+local afterPortalBuyDelay = 3.0   -- jeda setelah berhasil beli 1 portal sebelum lanjut portal berikutnya (detik)
 local unlockedPortals = {}
 local notifiedPortalWait = {}
 local lastPurchaseError = {}
@@ -497,7 +498,7 @@ local function bindUnlockResult(remote, worldKey)
             })
             local entry = portalByWorldId[pKey]
             if entry then
-                task.delay(0.25, function() travelToPortal(entry) end)
+                task.delay(0.4, function() travelToPortal(entry) end)
             end
         elseif res.Success == false then
             if res.Unlocked == true then
@@ -552,8 +553,11 @@ local function tryBuyPortal(entry, notifyIfPoor)
             if not hrp then return false end
 
             if pos then
-                hrp.CFrame = CFrame.new(pos + Vector3.new(0, ({ 4, 2, 0 })[attempt], 0))
-                task.wait(0.35)
+                local dest = pos + Vector3.new(0, ({ 4, 2, 0 })[attempt], 0)
+                if (hrp.Position - dest).Magnitude > 6 then
+                    hrp.CFrame = CFrame.new(dest)
+                    task.wait(0.45)
+                end
             end
 
             lastPurchaseError[entry.key] = nil
@@ -626,8 +630,8 @@ TeleportTab:CreateToggle({
                     Window:Notify({ Title = "Auto Buy Portal", Content = "Portal terpilih sudah terbuka!", Style = "Success" })
                     break
                 end
-                tryBuyPortal(target, true)
-                task.wait(autoPortalDelay)
+                local bought = tryBuyPortal(target, true)
+                task.wait(bought and afterPortalBuyDelay or autoPortalDelay)
             end
         end)
     end,
@@ -654,8 +658,8 @@ TeleportTab:CreateToggle({
                     })
                     break
                 end
-                tryBuyPortal(target, true)
-                task.wait(autoPortalDelay)
+                local bought = tryBuyPortal(target, true)
+                task.wait(bought and afterPortalBuyDelay or autoPortalDelay)
             end
         end)
     end,
