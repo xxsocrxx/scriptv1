@@ -451,7 +451,7 @@ local function firstUnownedUpTo(worldKey, maxIdx)
     return nil
 end
 
-local function travelToPortal(entry)
+local function travelToPortal(entry, eggName)
     if not entry then return false end
 
     local travelRF = (entry.world == "TimeRift") and W2Travel or W1Travel
@@ -463,17 +463,20 @@ local function travelToPortal(entry)
     end
 
     if travelRF then
-        local args = { entry.id }
-        if entry.portalName ~= entry.id then table.insert(args, entry.portalName) end
-        for _, arg in ipairs(args) do
-            local ok, res = pcall(function()
-                return travelRF:InvokeServer(arg)
-            end)
-            task.wait(0.6)
-            if arrived() then return true end
-            if ok and not target and (res == true or (type(res) == "table" and res.Success ~= false)) then
-                return true
-            end
+        local payload = {
+            Island = entry.id,
+            Source = "Menu",
+        }
+        if eggName then
+            payload.Egg = eggName
+        end
+        local ok, res = pcall(function()
+            return travelRF:InvokeServer(payload)
+        end)
+        task.wait(0.6)
+        if arrived() then return true end
+        if ok and not target and (res == true or (type(res) == "table" and res.Success == true)) then
+            return true
         end
     end
 
