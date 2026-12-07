@@ -1318,7 +1318,7 @@ task.spawn(function()
     end
 end)
 
---// Event Tab (Advent Calendar Christmas: Auto Claim + Auto Restore Missed Days)
+--// Event Tab (Advent Calendar Christmas: Auto Claim + Auto Restore Missed Days + Live Status)
 EventTab:CreateSection("Advent Calendar (Christmas)")
 
 local AdventService = waitPath(RS, "RemoteServices", "AdventCalendarService")
@@ -1360,12 +1360,91 @@ local function getAdventToday(now)
     return 0
 end
 
+local function getThawGoal()
+    return (okAdvCfg and type(AdventConfig) == "table" and tonumber(AdventConfig.ThawGoal)) or 50
+end
+
+local function getThawProgress(data, adv)
+    local goal = getThawGoal()
+    if okAdvCfg and type(AdventConfig) == "table" and type(AdventConfig.ThawProgress) == "function" then
+        local ok, val = pcall(AdventConfig.ThawProgress, data, adv)
+        if ok and type(val) == "number" then return val, goal end
+    end
+    if type(adv) ~= "table" or (tonumber(adv.ThawBase) or -1) < 0 then
+        return 0, goal
+    end
+    local opened = tonumber(data and data.Statistics and data.Statistics.EggsOpened) or 0
+    local prog = math.clamp(math.floor(opened) - (tonumber(adv.ThawBase) or 0), 0, goal)
+    return prog, goal
+end
+
 local function isAdventResultOk(res)
     if res == true then return true end
     if type(res) == "table" then
         return res.Ok == true or res.Success == true or (res.Error == nil and res.Reason == nil)
     end
     return false
+end
+
+local function setLabelText(lbl, text)
+    if not lbl then return end
+    if type(lbl) == "table" then
+        for _, m in ipairs({ "Set", "SetText", "Update", "UpdateText" }) do
+            if type(lbl[m]) == "function" then
+                pcall(lbl[m], lbl, text)
+                return
+            end
+        end
+    end
+    pcall(function() lbl.Text = text end)
+end
+
+local adventStatusLabel = nil
+
+local function updateAdventStatusLabel()
+    if not adventStatusLabel then return end
+    local data = getProfileData()
+    local adv = data and data.AdventCalendar
+    if type(adv) ~= "table" then
+        setLabelText(adventStatusLabel, "Status Restore: Data Advent belum termuat...")
+        return
+    end
+
+    local now = workspace:GetServerTimeNow()
+    local maxDays = (okAdvCfg and type(AdventConfig) == "table" and tonumber(AdventConfig.DoorCount)) or 25
+    local today = math.clamp(getAdventToday(now), 0, maxDays)
+    local openedMask = tonumber(adv.Opened) or 0
+
+    -- Cari hari terlewat pertama yang belum di-claim (1 .. today - 1)
+    local nextMissed = nil
+    local missedTotal = 0
+    for day = 1, today - 1 do
+        if not isAdventDayOpened(openedMask, day) then
+            missedTotal = missedTotal + 1
+            if not nextMissed then
+                nextMissed = day
+            end
+        end
+    end
+
+    if not nextMissed then
+        setLabelText(adventStatusLabel, "Status Restore: Semua missed days sudah di-claim!")
+        return
+    end
+
+    local prog, goal = getThawProgress(data, adv)
+    local need = math.max(0, goal - prog)
+    if need <= 0 then
+        setLabelText(
+            adventStatusLabel,
+            string.format("Day %d SIAP restore! (%d/%d Egg) • Sisa %d hari terlewat", nextMissed, prog, goal, missedTotal)
+        )
+    else
+        setLabelText(
+            adventStatusLabel,
+            string.format("Day %d belum di-claim (sisa %d hari) • Syarat: Hatch %d/%d Egg (kurang %d)", nextMissed, missedTotal, prog, goal, need)
+        )
+    end
 end
 
 local function checkAndClaimAdvent(includeRestore)
@@ -1398,7 +1477,7 @@ local function checkAndClaimAdvent(includeRestore)
         end
     end
 
-    -- 2) Opsional: Restore hari yang terlewat (saat syarat thaw 50 egg sudah terpenuhi)
+    -- 2) Restore hari yang terlewat (hanya panggil server jika progress >= 50/50 Egg)
     if includeRestore and AdventRestore then
         data = getProfileData()
         adv = data and data.AdventCalendar
@@ -1406,6 +1485,10 @@ local function checkAndClaimAdvent(includeRestore)
         for day = 1, today - 1 do
             if not autoRestoreAdvent then break end
             if not isAdventDayOpened(openedMask, day) then
+                local prog, goal = getThawProgress(data, adv)
+                if prog < goal then
+                    break -- syarat hatch 50 egg belum cukup
+                end
                 local ok, res = pcall(function()
                     return AdventRestore:InvokeServer(day)
                 end)
@@ -1416,12 +1499,18 @@ local function checkAndClaimAdvent(includeRestore)
                         Style = "Success",
                     })
                     task.wait(0.5)
+                    -- Refresh data untuk cek hari berikutnya
+                    data = getProfileData()
+                    adv = data and data.AdventCalendar
+                    openedMask = (type(adv) == "table" and tonumber(adv.Opened)) or openedMask
                 else
-                    break -- syarat thaw belum cukup, tunggu putaran berikutnya
+                    break
                 end
             end
         end
     end
+
+    updateAdventStatusLabel()
 end
 
 EventTab:CreateToggle({
@@ -1434,7 +1523,7 @@ EventTab:CreateToggle({
         task.spawn(function()
             while autoClaimAdvent do
                 pcall(checkAndClaimAdvent, autoRestoreAdvent)
-                for _ = 1, 30 do
+                for _ = 1, 20 do
                     if not autoClaimAdvent then break end
                     task.wait(1)
                 end
@@ -1455,7 +1544,7 @@ EventTab:CreateToggle({
                 if not autoClaimAdvent then
                     pcall(checkAndClaimAdvent, true)
                 end
-                for _ = 1, 30 do
+                for _ = 1, 10 do
                     if not autoRestoreAdvent then break end
                     task.wait(1)
                 end
@@ -1463,6 +1552,19 @@ EventTab:CreateToggle({
         end)
     end,
 })
+
+adventStatusLabel = EventTab:CreateLabel({
+    Text = "Status Restore: Memuat...",
+    Style = "Default",
+})
+
+-- Update status live tiap 2 detik (hanya baca Replica lokal, 0 remote)
+task.spawn(function()
+    while true do
+        pcall(updateAdventStatusLabel)
+        task.wait(2)
+    end
+end)
 
 --// Settings Tab
 SettingsTab:CreateSection("Anti-AFK")
