@@ -1294,6 +1294,47 @@ end)
 EventTab:CreateSection("Rewards")
 
 --// Settings Tab
+SettingsTab:CreateSection("Anti-AFK")
+
+local VirtualUser = game:GetService("VirtualUser")
+local antiAfkEnabled = true
+local antiAfkConn = nil
+
+local function setAntiAfk(enabled)
+    antiAfkEnabled = enabled
+    if enabled then
+        if not antiAfkConn then
+            local lp = Players.LocalPlayer
+            if lp then
+                antiAfkConn = lp.Idled:Connect(function()
+                    if not antiAfkEnabled then return end
+                    pcall(function()
+                        VirtualUser:CaptureController()
+                        VirtualUser:ClickButton2(Vector2.new())
+                    end)
+                end)
+            end
+        end
+    else
+        if antiAfkConn then
+            antiAfkConn:Disconnect()
+            antiAfkConn = nil
+        end
+    end
+end
+
+-- Otomatis aktif saat script di-load
+setAntiAfk(true)
+
+SettingsTab:CreateToggle({
+    Name = "Anti-AFK",
+    Description = "Mencegah kick/restart otomatis setelah 20 menit diam (otomatis ON saat load)",
+    Default = true,
+    Callback = function(enabled)
+        setAntiAfk(enabled)
+    end,
+})
+
 SettingsTab:CreateSection("Interface")
 
 SettingsTab:CreateLabel({
