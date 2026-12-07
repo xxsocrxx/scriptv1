@@ -670,7 +670,7 @@ TeleportTab:CreateToggle({
     end,
 })
 
---// Auto Farm Tab -> Treasure Map (Auto UseMap + Teleport X + 100% Perfect Dig)
+--// Auto Farm Tab -> Treasure Map (Direct Teleport X + 100% Perfect Dig, Tanpa Jalan/Travel)
 FarmTab:CreateSection("Treasure Map")
 
 local TreasureHuntService = waitPath(RS, "RemoteServices", "TreasureHuntService")
@@ -729,28 +729,15 @@ local function pickMapAmount(ownedCount)
     return 1
 end
 
-local function teleportToTreasureSpot(th)
-    if type(th) ~= "table" or type(th.X) ~= "number" or type(th.Y) ~= "number" or type(th.Z) ~= "number" then
-        return false
-    end
+-- Teleport langsung tepat di atas X + pancing sync fisika ke server (tanpa travel & tanpa jalan)
+local function snapToTreasureSpot(spot)
     local hrp = getHRP()
-    if not hrp then return false end
-
-    local spot = Vector3.new(th.X, th.Y, th.Z)
-
-    -- Kalau pulau tanda X jauh (> 500 stud), travel ke pulaunya dulu supaya map ter-load
-    if (hrp.Position - spot).Magnitude > 500 and th.Island and portalByName[th.Island] then
-        travelToPortal(portalByName[th.Island])
-        task.wait(0.8)
-        hrp = getHRP()
-        if not hrp then return false end
-    end
-
-    -- Teleport tepat di atas tanda X (dalam DigRadius = 7 stud)
-    if (hrp.Position - spot).Magnitude > 4 then
-        hrp.CFrame = CFrame.new(spot + Vector3.new(0, 2.8, 0))
-        task.wait(0.6)
-    end
+    if not (hrp and typeof(spot) == "Vector3") then return false end
+    local hoverPos = spot + Vector3.new(0, 2.8, 0)
+    hrp.CFrame = CFrame.new(hoverPos)
+    pcall(function()
+        hrp.AssemblyLinearVelocity = Vector3.new(0, 0.5, 0)
+    end)
     return true
 end
 
@@ -758,10 +745,40 @@ local function runPerfectDigSession(th)
     if not (THBegin and THHit and okTHCfg and type(TreasureHuntConfig) == "table") then
         return false
     end
+    if type(th) ~= "table" or type(th.X) ~= "number" or type(th.Y) ~= "number" or type(th.Z) ~= "number" then
+        return false
+    end
 
-    -- Coba Begin (retry 2x kalau server belum sync posisi teleport)
+    local spot = Vector3.new(th.X, th.Y, th.Z)
+    local hoverPos = spot + Vector3.new(0, 2.8, 0)
+
+    -- Tahan posisi tepat di atas X selama sesi dig (anti jatuh kalau map belum stream)
+    local holdConn = RunService.Heartbeat:Connect(function()
+        local hrp = getHRP()
+        if hrp then
+            if (hrp.Position - hoverPos).Magnitude > 2.5 then
+                hrp.CFrame = CFrame.new(hoverPos)
+            end
+            pcall(function()
+                hrp.AssemblyLinearVelocity = Vector3.new(0, 0.25, 0)
+            end)
+        end
+    end)
+
+    local function cleanupHold()
+        if holdConn then
+            holdConn:Disconnect()
+            holdConn = nil
+        end
+    end
+
+    snapToTreasureSpot(spot)
+    task.wait(0.35)
+
+    -- Coba Begin (maks 3x jika server baru selesai sync posisi)
     local res = nil
-    for attempt = 1, 2 do
+    for attempt = 1, 3 do
+        if not autoTreasureEnabled then break end
         digEndedFlag = false
         local okB, r = pcall(function()
             return THBegin:InvokeServer()
@@ -770,22 +787,19 @@ local function runPerfectDigSession(th)
             res = r
             break
         end
-        if attempt == 1 and th then
-            local hrp = getHRP()
-            if hrp and th.X and th.Y and th.Z then
-                hrp.CFrame = CFrame.new(Vector3.new(th.X, th.Y + 2.5, th.Z))
-            end
-            task.wait(0.7)
-        end
+        snapToTreasureSpot(spot)
+        task.wait(0.45)
     end
 
     if type(res) ~= "table" then
+        cleanupHold()
         return false
     end
 
     local sessionId = res.Id or (type(res.Session) == "table" and res.Session.Id)
     local round = res.Round or (type(res.Session) == "table" and res.Session.Round)
     if not (sessionId and type(round) == "table") then
+        cleanupHold()
         return false
     end
 
@@ -845,6 +859,8 @@ local function runPerfectDigSession(th)
         round = nextRound
     end
 
+    cleanupHold()
+
     if not autoTreasureEnabled and activeDigSessionId and THCancel then
         local sid = activeDigSessionId
         activeDigSessionId = nil
@@ -856,7 +872,7 @@ local function runPerfectDigSession(th)
         local _, leftMaps = getTreasureState()
         Window:Notify({
             Title = "Treasure Dug!",
-            Content = "Perfect Dig selesai di " .. tostring(th and th.Island or "Map") .. " (" .. hitsDone .. "x Hit) • Sisa map: " .. tostring(leftMaps),
+            Content = "Perfect Dig selesai di " .. tostring(th.Island or "Map") .. " (" .. hitsDone .. "x Hit) • Sisa map: " .. tostring(leftMaps),
             Style = "Success",
         })
     end
@@ -874,7 +890,7 @@ FarmTab:CreateDropdown({
 
 FarmTab:CreateToggle({
     Name = "Auto Treasure Map (Perfect Dig)",
-    Description = "Otomatis pakai map, teleport ke tanda X, lalu dig dengan 100% Perfect Dig",
+    Description = "Langsung teleport ke tanda X & 100% Perfect Dig (tanpa jalan/travel)",
     Default = false,
     Callback = function(enabled)
         autoTreasureEnabled = enabled
@@ -931,12 +947,8 @@ FarmTab:CreateToggle({
                     end
                 else
                     warnedEmpty = false
-                    if teleportToTreasureSpot(th) then
-                        runPerfectDigSession(th)
-                        task.wait(1.5)
-                    else
-                        task.wait(2)
-                    end
+                    runPerfectDigSession(th)
+                    task.wait(1.0)
                 end
             end
         end)
