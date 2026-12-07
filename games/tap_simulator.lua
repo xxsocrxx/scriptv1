@@ -1386,46 +1386,32 @@ local function isAdventResultOk(res)
     return false
 end
 
-local adventGuiLabel = nil
-
 local function setLabelText(lbl, text)
-    if adventGuiLabel and adventGuiLabel.Parent then
-        adventGuiLabel.Text = text
+    if not lbl then return end
+    if typeof(lbl) == "Instance" then
+        local tl = lbl:IsA("TextLabel") and lbl or lbl:FindFirstChildWhichIsA("TextLabel", true)
+        if tl then tl.Text = text end
         return
     end
-
-    local roots = {}
-    pcall(function() if gethui then table.insert(roots, gethui()) end end)
-    pcall(function() table.insert(roots, game:GetService("CoreGui")) end)
-    local pg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChild("PlayerGui")
-    if pg then table.insert(roots, pg) end
-
-    for _, root in ipairs(roots) do
-        local ok, list = pcall(function() return root:GetDescendants() end)
-        if ok and list then
-            for _, d in ipairs(list) do
-                if d:IsA("TextLabel") and d.Text == "Status Restore: Memuat..." then
-                    adventGuiLabel = d
-                    d.Text = text
+    if type(lbl) == "table" then
+        for _, v in pairs(lbl) do
+            if typeof(v) == "Instance" then
+                local tl = v:IsA("TextLabel") and v or v:FindFirstChildWhichIsA("TextLabel", true)
+                if tl then
+                    tl.Text = text
                     return
                 end
             end
         end
-    end
-
-    if type(lbl) == "table" then
-        for _, m in ipairs({ "Set", "SetText", "Update", "UpdateText" }) do
-            if type(lbl[m]) == "function" then
-                pcall(lbl[m], text)
-                pcall(lbl[m], lbl, text)
-                return
+        for k, v in pairs(lbl) do
+            if type(v) == "function" then
+                local low = string.lower(tostring(k))
+                if low:find("set") or low:find("text") or low:find("update") or low:find("edit") or low:find("change") then
+                    pcall(v, lbl, text)
+                    pcall(v, text)
+                    return
+                end
             end
-        end
-    elseif typeof(lbl) == "Instance" then
-        local tl = lbl:IsA("TextLabel") and lbl or lbl:FindFirstChildWhichIsA("TextLabel", true)
-        if tl then
-            adventGuiLabel = tl
-            tl.Text = text
         end
     end
 end
@@ -1583,6 +1569,14 @@ adventStatusLabel = EventTab:CreateLabel({
     Text = "Status Restore: Memuat...",
     Style = "Default",
 })
+
+-- Update status live tiap 2 detik (hanya baca Replica lokal, 0 remote)
+task.spawn(function()
+    while true do
+        pcall(updateAdventStatusLabel)
+        task.wait(2)
+    end
+end)
 
 -- Update status live tiap 2 detik (hanya baca Replica lokal, 0 remote)
 task.spawn(function()
