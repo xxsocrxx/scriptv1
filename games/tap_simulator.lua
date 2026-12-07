@@ -219,6 +219,16 @@ local function getPlayerCoins(worldKey)
     return nil
 end
 
+local function isDistanceError(err)
+    if not err then return false end
+    local low = string.lower(tostring(err))
+    return string.find(low, "far") ~= nil
+        or string.find(low, "near") ~= nil
+        or string.find(low, "close") ~= nil
+        or string.find(low, "range") ~= nil
+        or string.find(low, "distance") ~= nil
+end
+
 --// Data pulau World 1 & World 2
 local worldEntries = { Main = {}, TimeRift = {} }
 local portalByWorldId = {}
@@ -490,6 +500,11 @@ local function bindUnlockResult(remote, worldKey)
                 task.delay(0.25, function() travelToPortal(entry) end)
             end
         elseif res.Success == false then
+            if res.Unlocked == true then
+                markOwned(worldKey, name)
+                lastPurchaseError[pKey] = nil
+                return
+            end
             local err = tostring(res.Error or res.Reason or res.Message or "")
             lastPurchaseError[pKey] = err ~= "" and err or "unknown"
             local low = string.lower(err)
@@ -503,7 +518,7 @@ end
 bindUnlockResult(W1UnlockResult, "Main")
 bindUnlockResult(W2UnlockResult, "TimeRift")
 
---// Beli portal (tanpa teleport dulu; teleport ke gerbang hanya jika TooFar)
+--// Beli portal (tanpa teleport dulu; teleport ke gerbang jika error jarak: far/near/close/range)
 local function tryBuyPortal(entry, notifyIfPoor)
     if not entry then return false end
     if unlockedPortals[entry.key] then return true end
@@ -538,7 +553,7 @@ local function tryBuyPortal(entry, notifyIfPoor)
 
             if pos then
                 hrp.CFrame = CFrame.new(pos + Vector3.new(0, ({ 4, 2, 0 })[attempt], 0))
-                task.wait(0.3)
+                task.wait(0.35)
             end
 
             lastPurchaseError[entry.key] = nil
@@ -555,7 +570,7 @@ local function tryBuyPortal(entry, notifyIfPoor)
             if unlockedPortals[entry.key] then return true end
 
             local err = lastPurchaseError[entry.key]
-            if err and not string.find(string.lower(err), "far") then
+            if err and not isDistanceError(err) then
                 return false
             end
         end
@@ -965,7 +980,7 @@ EggTab:CreateToggle({
                                         hatched = true
                                         tight = false
                                         break
-                                    elseif err and string.find(string.lower(err), "far") then
+                                    elseif isDistanceError(err) then
                                         tight = true
                                         ensureNearEgg(info, true)
                                         break
@@ -977,7 +992,7 @@ EggTab:CreateToggle({
                             local ok, err = fireHatch(info.key, tonumber(selectedHatchMode) or 1)
                             if ok then
                                 tight = false
-                            elseif err and string.find(string.lower(err), "far") then
+                            elseif isDistanceError(err) then
                                 tight = true
                             elseif err ~= "stopped" then
                                 task.wait(1)
