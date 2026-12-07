@@ -454,7 +454,8 @@ task.spawn(function()
         task.wait(5)
         pcall(scanEggs)
     end
-end)l + Auto Buy Selected / All Portal)
+end)
+
 --// Teleports Tab (Auto Teleport Portal + Auto Buy Berurutan + Masuk Pulau)
 TeleportTab:CreateSection("Portals & Teleports")
 
