@@ -563,6 +563,8 @@ local EggHatchRequested = EggService and EggService:WaitForChild("RE", 10)
     and EggService.RE:WaitForChild("EggHatchRequested", 10)
 local EggHatchResult = EggService and EggService:FindFirstChild("RE")
     and EggService.RE:FindFirstChild("EggHatchResult")
+local StopOfflineHatch = EggService and EggService:FindFirstChild("RE")
+    and EggService.RE:FindFirstChild("StopOfflineHatch")
 
 if not EggHatchRequested then
     warn("[Obsidian Hub] EggHatchRequested tidak ditemukan")
@@ -591,9 +593,6 @@ local EggCache = {
 --// Katalog egg dari LaunchEggConfig
 local okLE, LaunchEggConfig = pcall(function()
     return require(RS.Shared.Pets.LaunchEggConfig)
-end)
-local okEX, ExclusiveEggConfig = pcall(function()
-    return require(RS.Shared.Pets.ExclusiveEggConfig)
 end)
 
 local portalById = {}
@@ -676,7 +675,7 @@ local lastEggTravel = {}
 
 -- Pindah ke area egg (pulau / spawn) lalu tunggu egg dimuat (streaming)
 local function goToEggArea(info)
-    if info.special then return end -- egg khusus/TimeRift: tidak ada auto-travel
+    if info.special then return end
     local hrp = getHRP()
     if not hrp then return end
     if lastEggTravel[info.key] and tick() - lastEggTravel[info.key] < 8 then return end
@@ -748,7 +747,14 @@ local function resultFailed(res)
     return res.Success == false or res.Ok == false or res.Error ~= nil or res.Reason ~= nil
 end
 
+local function stopServerHatch()
+    if StopOfflineHatch then
+        pcall(function() StopOfflineHatch:FireServer() end)
+    end
+end
+
 local function fireHatch(eggName, count)
+    if not autoHatchEnabled then return false, "stopped" end
     if not EggHatchRequested then return false, "no remote" end
     eggSeq = eggSeq + 1
     lastHatchResult = nil
@@ -773,7 +779,7 @@ local function fireHatch(eggName, count)
     return true, nil
 end
 
---// UI
+--// UI Egg
 EggTab:CreateDropdown({
     Name = "Select Egg",
     Options = eggOptions,
@@ -798,7 +804,10 @@ EggTab:CreateToggle({
     Default = false,
     Callback = function(enabled)
         autoHatchEnabled = enabled
-        if not enabled then return end
+        if not enabled then
+            stopServerHatch()
+            return
+        end
         task.spawn(function()
             local loops = 0
             local lastGoodIdx = 1
@@ -854,7 +863,7 @@ EggTab:CreateToggle({
                                 tight = false
                             elseif err and string.find(string.lower(err), "far") then
                                 tight = true
-                            else
+                            elseif err ~= "stopped" then
                                 task.wait(1)
                             end
                         end
@@ -862,26 +871,9 @@ EggTab:CreateToggle({
                     end
                 end
             end
+            stopServerHatch()
         end)
     end,
-})
-
---// Egg Premium / Robux (hanya info, tidak di-hatch otomatis)
-EggTab:CreateSection("Premium Eggs (Robux)")
-
-local premiumNames = {}
-if okEX and type(ExclusiveEggConfig) == "table" and type(ExclusiveEggConfig.Definitions) == "table" then
-    for name in pairs(ExclusiveEggConfig.Definitions) do
-        table.insert(premiumNames, tostring(name))
-    end
-    table.sort(premiumNames)
-end
-
-EggTab:CreateLabel({
-    Text = #premiumNames > 0
-        and ("Egg premium/event (butuh Robux, tidak di-hatch otomatis): " .. table.concat(premiumNames, ", "))
-        or "Tidak ada egg premium terdeteksi.",
-    Style = "Default",
 })
 
 -- Simpan posisi egg yang termuat saat kamu berpindah area
