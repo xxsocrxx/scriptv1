@@ -454,7 +454,6 @@ end
 local okICtrl, IslandController = pcall(function()
     return require(RS.Controllers.Game.IslandController)
 end)
-local lastTravelInvoke = 0
 
 local function travelToPortal(entry, eggName)
     if not entry then return false end
@@ -462,26 +461,23 @@ local function travelToPortal(entry, eggName)
     local target = entry.landingPos
     local isRift = (entry.world == "TimeRift")
 
-    -- 1) Teleport resmi game (spawn persis di depan portal hijau "Spawn")
-    local canUseOfficial = okICtrl
-        and type(IslandController) == "table"
-        and type(IslandController.TravelFromMenu) == "function"
-        and (entry.world == getCurrentWorld())
-        and isIslandOwned(entry)
-        and (tick() - lastTravelInvoke >= 3.0)
-
-    if canUseOfficial then
-        lastTravelInvoke = tick()
-        local ok, started = pcall(function()
-            return IslandController:TravelFromMenu(entry.id, nil, eggName, isRift)
-        end)
-        if ok and started == true then
-            task.wait(1.0)
-            return true
+    -- 1) Selalu pakai TravelFromMenu resmi game untuk pulau yang sudah terbuka (support W1 <-> W2)
+    -- Otomatis mendarat persis di depan portal "Spawn" (tanda merah) di setiap map!
+    if okICtrl and type(IslandController) == "table" and type(IslandController.TravelFromMenu) == "function" and isIslandOwned(entry) then
+        for attempt = 1, 2 do
+            local ok, started = pcall(function()
+                return IslandController:TravelFromMenu(entry.id, nil, eggName, isRift)
+            end)
+            if ok and started == true then
+                task.wait(1.2)
+                return true
+            end
+            -- Kalau animasi teleport sebelumnya masih berjalan, tunggu sebentar lalu coba lagi
+            task.wait(0.8)
         end
     end
 
-    -- 2) Fallback langsung (jika cooldown, lintas World, atau pulau belum terbuka)
+    -- 2) Fallback hanya jika pulau belum dibuka atau IslandController gagal
     local hrp = getHRP()
     if hrp and target then
         hrp.CFrame = CFrame.new(target + Vector3.new(0, 4, 0))
