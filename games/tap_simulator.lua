@@ -1318,8 +1318,151 @@ task.spawn(function()
     end
 end)
 
---// Event Tab
-EventTab:CreateSection("Rewards")
+--// Event Tab (Advent Calendar Christmas: Auto Claim + Auto Restore Missed Days)
+EventTab:CreateSection("Advent Calendar (Christmas)")
+
+local AdventService = waitPath(RS, "RemoteServices", "AdventCalendarService")
+local AdventOpen = AdventService and waitPath(AdventService, "RF", "Open")
+local AdventRestore = AdventService and waitPath(AdventService, "RF", "Restore")
+local AdventSync = AdventService and waitPath(AdventService, "RF", "Sync")
+
+local okAdvCfg, AdventConfig = pcall(function()
+    return require(RS.Shared.Game.AdventCalendarConfig)
+end)
+
+local autoClaimAdvent = false
+local autoRestoreAdvent = false
+
+local function getAdventServerNow()
+    if AdventSync then
+        pcall(function() AdventSync:InvokeServer() end)
+    end
+    return workspace:GetServerTimeNow()
+end
+
+local function isAdventDayOpened(openedMask, day)
+    openedMask = tonumber(openedMask) or 0
+    if okAdvCfg and type(AdventConfig) == "table" and type(AdventConfig.IsOpened) == "function" then
+        local ok, v = pcall(AdventConfig.IsOpened, openedMask, day)
+        if ok and type(v) == "boolean" then return v end
+    end
+    return bit32.band(openedMask, bit32.lshift(1, day - 1)) ~= 0
+end
+
+local function getAdventToday(now)
+    if okAdvCfg and type(AdventConfig) == "table" and type(AdventConfig.Today) == "function" then
+        local ok, d = pcall(AdventConfig.Today, now)
+        if ok and type(d) == "number" then return d end
+    end
+    if okAdvCfg and type(AdventConfig) == "table" and type(AdventConfig.StartsAt) == "number" then
+        return math.floor((now - AdventConfig.StartsAt) / 86400) + 1
+    end
+    return 0
+end
+
+local function isAdventResultOk(res)
+    if res == true then return true end
+    if type(res) == "table" then
+        return res.Ok == true or res.Success == true or (res.Error == nil and res.Reason == nil)
+    end
+    return false
+end
+
+local function checkAndClaimAdvent(includeRestore)
+    if not AdventOpen then return end
+    local data = getProfileData()
+    local adv = data and data.AdventCalendar
+    if type(adv) ~= "table" then return end
+
+    local now = getAdventServerNow()
+    local maxDays = (okAdvCfg and type(AdventConfig) == "table" and tonumber(AdventConfig.DoorCount)) or 25
+    local today = math.clamp(getAdventToday(now), 0, maxDays)
+    if today <= 0 then return end
+
+    local openedMask = tonumber(adv.Opened) or 0
+
+    -- 1) Claim hari ini (plus cek hari sebelumnya jika masih masuk GraceSeconds 12 jam)
+    for _, day in ipairs({ today, today - 1 }) do
+        if day >= 1 and not isAdventDayOpened(openedMask, day) then
+            local ok, res = pcall(function()
+                return AdventOpen:InvokeServer(day)
+            end)
+            if ok and isAdventResultOk(res) then
+                Window:Notify({
+                    Title = "Advent Calendar",
+                    Content = "Berhasil claim hadiah Day " .. tostring(day) .. "!",
+                    Style = "Success",
+                })
+                task.wait(0.4)
+            end
+        end
+    end
+
+    -- 2) Opsional: Restore hari yang terlewat (saat syarat thaw 50 egg sudah terpenuhi)
+    if includeRestore and AdventRestore then
+        data = getProfileData()
+        adv = data and data.AdventCalendar
+        openedMask = (type(adv) == "table" and tonumber(adv.Opened)) or openedMask
+        for day = 1, today - 1 do
+            if not autoRestoreAdvent then break end
+            if not isAdventDayOpened(openedMask, day) then
+                local ok, res = pcall(function()
+                    return AdventRestore:InvokeServer(day)
+                end)
+                if ok and isAdventResultOk(res) then
+                    Window:Notify({
+                        Title = "Advent Calendar",
+                        Content = "Berhasil restore hadiah Day " .. tostring(day) .. "!",
+                        Style = "Success",
+                    })
+                    task.wait(0.5)
+                else
+                    break -- syarat thaw belum cukup, tunggu putaran berikutnya
+                end
+            end
+        end
+    end
+end
+
+EventTab:CreateToggle({
+    Name = "Auto Claim Advent Calendar",
+    Description = "Otomatis claim hadiah harian Christmas Advent Calendar saat waktunya tiba",
+    Default = false,
+    Callback = function(enabled)
+        autoClaimAdvent = enabled
+        if not enabled then return end
+        task.spawn(function()
+            while autoClaimAdvent do
+                pcall(checkAndClaimAdvent, autoRestoreAdvent)
+                for _ = 1, 30 do
+                    if not autoClaimAdvent then break end
+                    task.wait(1)
+                end
+            end
+        end)
+    end,
+})
+
+EventTab:CreateToggle({
+    Name = "Auto Restore Missed Days",
+    Description = "Otomatis claim hari terlewat begitu syarat thaw (50 egg) terpenuhi",
+    Default = false,
+    Callback = function(enabled)
+        autoRestoreAdvent = enabled
+        if not enabled then return end
+        task.spawn(function()
+            while autoRestoreAdvent do
+                if not autoClaimAdvent then
+                    pcall(checkAndClaimAdvent, true)
+                end
+                for _ = 1, 30 do
+                    if not autoRestoreAdvent then break end
+                    task.wait(1)
+                end
+            end
+        end)
+    end,
+})
 
 --// Settings Tab
 SettingsTab:CreateSection("Anti-AFK")
