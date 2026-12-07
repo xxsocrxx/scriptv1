@@ -798,6 +798,28 @@ EggTab:CreateDropdown({
     end,
 })
 
+EggTab:CreateButton({
+    Name = "Teleport to Selected Egg",
+    Description = "Pindah pulau (kalau perlu) lalu teleport ke egg yang dipilih",
+    Callback = function()
+        local info = selectedEggLabel and eggByLabel[selectedEggLabel]
+        if not info then
+            Window:Notify({ Title = "Teleport Egg", Content = "Pilih egg dulu.", Style = "Warning" })
+            return
+        end
+        task.spawn(function()
+            lastEggTravel[info.key] = nil -- abaikan cooldown untuk klik manual
+            local found = ensureNearEgg(info, false)
+            Window:Notify({
+                Title = "Teleport Egg",
+                Content = found and ("Teleport ke " .. info.key)
+                    or ("Posisi " .. info.key .. " belum ditemukan" .. (info.special and " (egg khusus: datangi areanya dulu)" or ", coba dekati areanya sekali")),
+                Style = found and "Success" or "Warning",
+            })
+        end)
+    end,
+})
+
 EggTab:CreateToggle({
     Name = "Auto Hatch",
     Description = "Auto pindah pulau + teleport ke egg, lalu hatch (Max = jumlah terbesar yang mampu dibayar)",
