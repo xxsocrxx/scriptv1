@@ -131,8 +131,8 @@ FarmTab:CreateToggle({
     end,
 })
 
---// Teleports Tab (Auto Teleport Portal + Auto Buy Berurutan + Masuk Pulau)
-TeleportTab:CreateSection("Portals & Teleports")
+--// Teleports Tab (World 1 + World 2: Auto Teleport Portal + Auto Buy Berurutan + Masuk Pulau)
+TeleportTab:CreateSection("Portals & Teleports (W1 & W2)")
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -146,14 +146,17 @@ local function waitPath(root, ...)
     return cur
 end
 
+-- World 1 Remotes
 local IslandService = waitPath(RS, "RemoteServices", "IslandService")
-local IslandUnlockRequested = IslandService and waitPath(IslandService, "RE", "IslandUnlockRequested")
-local IslandUnlockResult = IslandService and waitPath(IslandService, "RE", "IslandUnlockResult")
-local IslandTravel = IslandService and waitPath(IslandService, "RF", "Travel")
+local W1UnlockRequested = IslandService and waitPath(IslandService, "RE", "IslandUnlockRequested")
+local W1UnlockResult = IslandService and waitPath(IslandService, "RE", "IslandUnlockResult")
+local W1Travel = IslandService and waitPath(IslandService, "RF", "Travel")
 
-if not (IslandUnlockRequested and IslandTravel) then
-    warn("[Obsidian Hub] IslandService remote tidak ditemukan")
-end
+-- World 2 (TimeRift) Remotes
+local RiftIslandService = waitPath(RS, "RemoteServices", "TimeRiftIslandService")
+local W2UnlockRequested = RiftIslandService and waitPath(RiftIslandService, "RE", "IslandUnlockRequested")
+local W2UnlockResult = RiftIslandService and waitPath(RiftIslandService, "RE", "IslandUnlockResult")
+local W2Travel = RiftIslandService and waitPath(RiftIslandService, "RF", "Travel")
 
 local okICfg, IslandConfig = pcall(function()
     return require(RS.Shared.Progression.IslandConfig)
@@ -161,8 +164,8 @@ end)
 local okLandings, IslandLandings = pcall(function()
     return require(RS.Shared.Progression.IslandLandings)
 end)
-local okWCfg, WorldConfig = pcall(function()
-    return require(RS.Shared.Progression.WorldConfig)
+local okRCfg, RiftIslandConfig = pcall(function()
+    return require(RS.Shared.Progression.RiftIslandConfig)
 end)
 
 --// Helpers
@@ -186,20 +189,27 @@ local function getHRP()
     return char and char:FindFirstChild("HumanoidRootPart")
 end
 
-local function getPlayerCoins()
+local function getCurrentWorld()
+    local lp = Players.LocalPlayer
+    local attr = lp and lp:GetAttribute("World")
+    if attr == "TimeRift" then return "TimeRift" end
+    if attr == "Main" then return "Main" end
+    local hrp = getHRP()
+    if hrp and hrp.Position.Z > 3000 then return "TimeRift" end
+    return "Main"
+end
+
+local function getPlayerCoins(worldKey)
     local lp = Players.LocalPlayer
     if not lp then return nil end
-
-    if okWCfg and type(WorldConfig) == "table" and type(WorldConfig.GetCoins) == "function" then
-        local okC, val = pcall(WorldConfig.GetCoins, lp)
-        if okC and type(val) == "number" then
-            return val
-        end
-    end
+    worldKey = worldKey or getCurrentWorld()
 
     local ls = lp:FindFirstChild("leaderstats")
     if ls then
-        for _, name in ipairs({ "Coins", "Taps" }) do
+        local names = (worldKey == "TimeRift")
+            and { "RiftCoins", "Rift Coins" }
+            or { "Coins", "Taps" }
+        for _, name in ipairs(names) do
             local stat = ls:FindFirstChild(name)
             if stat and type(stat.Value) == "number" then
                 return stat.Value
@@ -209,38 +219,73 @@ local function getPlayerCoins()
     return nil
 end
 
---// Data pulau
-local portalEntries = {}
+--// Data pulau World 1 & World 2
+local worldEntries = { Main = {}, TimeRift = {} }
+local portalByWorldId = {}
+
+-- World 1
 if okICfg and type(IslandConfig) == "table" and type(IslandConfig.Islands) == "table" then
     for key, info in pairs(IslandConfig.Islands) do
         if type(info) == "table" then
             local id = info.IslandName or key
             local price = tonumber(info.Price) or 0
             local order = tonumber(info.Order) or 999
-            local label = id .. (price > 0 and (" • " .. formatHugeNumber(price)) or " (Free)")
-            table.insert(portalEntries, {
+            local landing = okLandings and type(IslandLandings) == "table" and IslandLandings[id]
+            local landingPos = type(landing) == "table" and typeof(landing.Position) == "Vector3" and landing.Position or nil
+            local entry = {
+                world = "Main",
+                key = "Main:" .. id,
                 id = id,
                 portalName = info.PortalName or id,
                 price = price,
                 order = order,
-                label = label,
-            })
+                landingPos = landingPos,
+                label = "[W1] " .. id .. (price > 0 and (" • " .. formatHugeNumber(price)) or " (Free)"),
+            }
+            table.insert(worldEntries.Main, entry)
+            portalByWorldId[entry.key] = entry
         end
     end
 end
 
-table.sort(portalEntries, function(a, b)
-    if a.order ~= b.order then
-        return a.order < b.order
+-- World 2 (TimeRift)
+if okRCfg and type(RiftIslandConfig) == "table" and type(RiftIslandConfig.Islands) == "table" then
+    for key, info in pairs(RiftIslandConfig.Islands) do
+        if type(info) == "table" then
+            local id = info.IslandName or key
+            local price = tonumber(info.Price) or 0
+            local order = tonumber(info.Order) or 999
+            local landingPos = type(info.Landing) == "table" and typeof(info.Landing.Position) == "Vector3" and info.Landing.Position or nil
+            local entry = {
+                world = "TimeRift",
+                key = "TimeRift:" .. id,
+                id = id,
+                portalName = info.PortalName or id,
+                price = price,
+                order = order,
+                landingPos = landingPos,
+                label = "[W2] " .. id .. (price > 0 and (" • " .. formatHugeNumber(price)) or " (Free)"),
+            }
+            table.insert(worldEntries.TimeRift, entry)
+            portalByWorldId[entry.key] = entry
+        end
     end
-    return a.price < b.price
-end)
+end
+
+for _, list in pairs(worldEntries) do
+    table.sort(list, function(a, b)
+        if a.order ~= b.order then return a.order < b.order end
+        return a.price < b.price
+    end)
+end
 
 local portalOptions = {}
 local portalLabelToEntry = {}
-for _, entry in ipairs(portalEntries) do
-    table.insert(portalOptions, entry.label)
-    portalLabelToEntry[entry.label] = entry
+for _, wKey in ipairs({ "Main", "TimeRift" }) do
+    for _, entry in ipairs(worldEntries[wKey]) do
+        table.insert(portalOptions, entry.label)
+        portalLabelToEntry[entry.label] = entry
+    end
 end
 
 --// State
@@ -252,8 +297,8 @@ local unlockedPortals = {}
 local notifiedPortalWait = {}
 local lastPurchaseError = {}
 
--- Fallback posisi gerbang portal (hasil scan)
-local PortalFallback = {
+-- Fallback posisi gerbang portal (hasil scan W1 & W2)
+local W1PortalFallback = {
     ["Sky Island"]   = { Vector3.new(9.7, -496.0, -1641.7) },
     ["Autumn"]       = { Vector3.new(-30.1, -496.5, -1642.9), Vector3.new(31.4, -52.2, -1807.0) },
     ["Mushroom"]     = { Vector3.new(-70.1, -495.8, -1642.9), Vector3.new(-23.8, 879.7, -1686.1) },
@@ -264,31 +309,61 @@ local PortalFallback = {
     ["Heaven"]       = { Vector3.new(-115.8, -464.0, -1591.1) },
 }
 
+local W2PortalFallback = {
+    ["Prehistoric Island"] = { Vector3.new(-44.8, 521.4, 6764.4) },
+    ["Ice Age"]            = { Vector3.new(-3.3, 521.4, 6764.4), Vector3.new(1048.9, 895.6, 7153.5) },
+    ["Medieval Island"]    = { Vector3.new(38.5, 521.4, 6764.4) },
+    ["Wild West"]          = { Vector3.new(-37.4, 547.9, 6690.0) },
+    ["Pirate Island"]      = { Vector3.new(-2.5, 547.9, 6701.3) },
+    ["Steampunk Island"]   = { Vector3.new(30.0, 547.9, 6690.5) },
+}
+
 local function pivotOf(inst)
     if not inst then return nil end
+    local target = inst:FindFirstChild("Portal") or inst
     local ok, pos = pcall(function()
-        return inst:IsA("Model") and inst:GetPivot().Position or inst.Position
+        return target:IsA("Model") and target:GetPivot().Position or target.Position
     end)
     if ok and typeof(pos) == "Vector3" then return pos end
     return nil
 end
 
--- Kandidat posisi dekat gerbang portal (urut dari yang paling mungkin)
+-- Kandidat posisi dekat gerbang portal (W1 & W2)
 local function getPortalPositions(entry)
     local list = {}
 
-    local portalsRoot = workspace:FindFirstChild("Portals")
-    local portalsFolder = portalsRoot and portalsRoot:FindFirstChild("Portals")
-    local p1 = pivotOf(portalsFolder and portalsFolder:FindFirstChild(entry.portalName))
-    if p1 then table.insert(list, p1) end
+    if entry.world == "TimeRift" then
+        local w2 = workspace:FindFirstChild("World2")
+        if w2 then
+            local spawnF = w2:FindFirstChild("World 2 Spawn")
+            local futureF = spawnF and spawnF:FindFirstChild("Future")
+            local platF = futureF and futureF:FindFirstChild("PortalPlatforms")
+            local p1 = pivotOf(platF and platF:FindFirstChild(entry.portalName))
+            if p1 then table.insert(list, p1) end
 
-    local nextRoot = workspace:FindFirstChild("NextPortals")
-    local p2 = pivotOf(nextRoot and nextRoot:FindFirstChild(entry.portalName))
-    if p2 then table.insert(list, p2) end
+            local nextF = w2:FindFirstChild("NextPortals")
+            local p2 = pivotOf(nextF and nextF:FindFirstChild(entry.portalName))
+            if p2 then table.insert(list, p2) end
+        end
+        if #list == 0 and W2PortalFallback[entry.id] then
+            for _, v in ipairs(W2PortalFallback[entry.id]) do
+                table.insert(list, v)
+            end
+        end
+    else
+        local portalsRoot = workspace:FindFirstChild("Portals")
+        local portalsFolder = portalsRoot and portalsRoot:FindFirstChild("Portals")
+        local p1 = pivotOf(portalsFolder and portalsFolder:FindFirstChild(entry.portalName))
+        if p1 then table.insert(list, p1) end
 
-    if #list == 0 and PortalFallback[entry.id] then
-        for _, v in ipairs(PortalFallback[entry.id]) do
-            table.insert(list, v)
+        local nextRoot = workspace:FindFirstChild("NextPortals")
+        local p2 = pivotOf(nextRoot and nextRoot:FindFirstChild(entry.portalName))
+        if p2 then table.insert(list, p2) end
+
+        if #list == 0 and W1PortalFallback[entry.id] then
+            for _, v in ipairs(W1PortalFallback[entry.id]) do
+                table.insert(list, v)
+            end
         end
     end
 
@@ -296,21 +371,25 @@ local function getPortalPositions(entry)
 end
 
 local function entryIndex(entry)
-    for i, e in ipairs(portalEntries) do
+    local list = entry and worldEntries[entry.world]
+    if not list then return 0 end
+    for i, e in ipairs(list) do
         if e.id == entry.id then return i end
     end
     return 0
 end
 
--- Tandai portal ini dan semua sebelumnya sudah dimiliki (wajib berurutan)
-local function markOwned(entryOrName)
+-- Tandai portal ini dan semua sebelumnya di world yang sama sudah dimiliki
+local function markOwned(worldKey, entryOrName)
+    local list = worldEntries[worldKey]
+    if not list then return end
     local idx = 0
-    for i, e in ipairs(portalEntries) do
+    for i, e in ipairs(list) do
         if e == entryOrName or e.id == entryOrName then idx = i break end
     end
     for i = 1, idx do
-        unlockedPortals[portalEntries[i].id] = true
-        notifiedPortalWait[portalEntries[i].id] = nil
+        unlockedPortals[list[i].key] = true
+        notifiedPortalWait[list[i].key] = nil
     end
 end
 
@@ -325,7 +404,7 @@ local function scanOwnedFromData(entry)
     for k, v in pairs(lp:GetAttributes()) do
         if match(k) and v == true then return true end
     end
-    for _, fname in ipairs({ "Islands", "UnlockedIslands", "IslandsUnlocked", "Data", "PlayerData" }) do
+    for _, fname in ipairs({ "Islands", "UnlockedIslands", "IslandsUnlocked", "RiftIslands", "Data", "PlayerData" }) do
         local f = lp:FindFirstChild(fname)
         if f then
             local c = f:FindFirstChild(entry.id) or f:FindFirstChild(entry.portalName)
@@ -337,13 +416,14 @@ local function scanOwnedFromData(entry)
     return false
 end
 
--- Portal pertama (urut Order) yang belum dibeli, sampai batas index
-local function firstUnownedUpTo(maxIdx)
-    for i = 1, math.min(maxIdx or #portalEntries, #portalEntries) do
-        local e = portalEntries[i]
-        if not unlockedPortals[e.id] then
+-- Portal pertama (urut Order) yang belum dibeli di world tertentu, sampai batas index
+local function firstUnownedUpTo(worldKey, maxIdx)
+    local list = worldEntries[worldKey] or {}
+    for i = 1, math.min(maxIdx or #list, #list) do
+        local e = list[i]
+        if not unlockedPortals[e.key] then
             if scanOwnedFromData(e) then
-                markOwned(e)
+                markOwned(worldKey, e)
             else
                 return e
             end
@@ -352,25 +432,24 @@ local function firstUnownedUpTo(maxIdx)
     return nil
 end
 
---// Masuk / teleport ke pulau (terverifikasi)
+--// Masuk / teleport ke pulau (terverifikasi, mendukung W1 & W2)
 local function travelToPortal(entry)
     if not entry then return false end
 
-    local landing = okLandings and type(IslandLandings) == "table" and IslandLandings[entry.id]
-    local target = type(landing) == "table" and landing.Position or nil
-    if typeof(target) ~= "Vector3" then target = nil end
+    local travelRF = (entry.world == "TimeRift") and W2Travel or W1Travel
+    local target = entry.landingPos
 
     local function arrived()
         local hrp = getHRP()
         return hrp and target and (hrp.Position - target).Magnitude < 250
     end
 
-    if IslandTravel then
+    if travelRF then
         local args = { entry.id }
         if entry.portalName ~= entry.id then table.insert(args, entry.portalName) end
         for _, arg in ipairs(args) do
             local ok, res = pcall(function()
-                return IslandTravel:InvokeServer(arg)
+                return travelRF:InvokeServer(arg)
             end)
             task.wait(0.6)
             if arrived() then return true end
@@ -389,46 +468,53 @@ local function travelToPortal(entry)
     return false
 end
 
---// Hasil unlock dari server
-if IslandUnlockResult then
-    IslandUnlockResult.OnClientEvent:Connect(function(res)
+--// Hasil unlock dari server (W1 & W2)
+local function bindUnlockResult(remote, worldKey)
+    if not remote then return end
+    remote.OnClientEvent:Connect(function(res)
         if type(res) ~= "table" then return end
         local name = res.IslandName or res.Island or res.Name
-        if res.Success == true and name then
-            markOwned(name)
-            lastPurchaseError[name] = nil
+        if not name then return end
+        local pKey = worldKey .. ":" .. tostring(name)
+
+        if res.Success == true then
+            markOwned(worldKey, name)
+            lastPurchaseError[pKey] = nil
             Window:Notify({
                 Title = "Portal Unlocked",
                 Content = "Berhasil membuka pulau: " .. tostring(name),
                 Style = "Success",
             })
-            for _, entry in ipairs(portalEntries) do
-                if entry.id == name then
-                    task.delay(0.25, function() travelToPortal(entry) end)
-                    break
-                end
+            local entry = portalByWorldId[pKey]
+            if entry then
+                task.delay(0.25, function() travelToPortal(entry) end)
             end
-        elseif res.Success == false and name then
+        elseif res.Success == false then
             local err = tostring(res.Error or res.Reason or res.Message or "")
-            lastPurchaseError[name] = err ~= "" and err or "unknown"
+            lastPurchaseError[pKey] = err ~= "" and err or "unknown"
             local low = string.lower(err)
             if string.find(low, "already") or string.find(low, "owned") then
-                markOwned(name)
+                markOwned(worldKey, name)
             end
         end
     end)
 end
 
+bindUnlockResult(W1UnlockResult, "Main")
+bindUnlockResult(W2UnlockResult, "TimeRift")
+
 --// Beli portal (tanpa teleport dulu; teleport ke gerbang hanya jika TooFar)
 local function tryBuyPortal(entry, notifyIfPoor)
     if not entry then return false end
-    if unlockedPortals[entry.id] then return true end
-    if not IslandUnlockRequested then return false end
+    if unlockedPortals[entry.key] then return true end
 
-    local coins = getPlayerCoins()
+    local unlockRE = (entry.world == "TimeRift") and W2UnlockRequested or W1UnlockRequested
+    if not unlockRE then return false end
+
+    local coins = getPlayerCoins(entry.world)
     if coins ~= nil and entry.price > 0 and coins < entry.price then
-        if notifyIfPoor and not notifiedPortalWait[entry.id] then
-            notifiedPortalWait[entry.id] = true
+        if notifyIfPoor and not notifiedPortalWait[entry.key] then
+            notifiedPortalWait[entry.key] = true
             Window:Notify({
                 Title = "Coin Belum Cukup",
                 Content = entry.id .. " butuh " .. formatHugeNumber(entry.price) .. " (punya: " .. formatHugeNumber(coins) .. "). Menunggu coin cukup...",
@@ -446,7 +532,7 @@ local function tryBuyPortal(entry, notifyIfPoor)
     for _, pos in ipairs(candidates) do
         local tries = pos and 3 or 1
         for attempt = 1, tries do
-            if unlockedPortals[entry.id] then return true end
+            if unlockedPortals[entry.key] then return true end
             local hrp = getHRP()
             if not hrp then return false end
 
@@ -455,27 +541,27 @@ local function tryBuyPortal(entry, notifyIfPoor)
                 task.wait(0.3)
             end
 
-            lastPurchaseError[entry.id] = nil
+            lastPurchaseError[entry.key] = nil
             pcall(function()
-                IslandUnlockRequested:FireServer({ Action = "Purchase", Island = entry.id })
+                unlockRE:FireServer({ Action = "Purchase", Island = entry.id })
             end)
 
             local t = 0
-            while t < 1.2 and not unlockedPortals[entry.id] and not lastPurchaseError[entry.id] do
+            while t < 1.2 and not unlockedPortals[entry.key] and not lastPurchaseError[entry.key] do
                 task.wait(0.1)
                 t = t + 0.1
             end
 
-            if unlockedPortals[entry.id] then return true end
+            if unlockedPortals[entry.key] then return true end
 
-            local err = lastPurchaseError[entry.id]
+            local err = lastPurchaseError[entry.key]
             if err and not string.find(string.lower(err), "far") then
                 return false
             end
         end
     end
 
-    return unlockedPortals[entry.id] == true
+    return unlockedPortals[entry.key] == true
 end
 
 --// UI Teleports
@@ -491,7 +577,7 @@ TeleportTab:CreateDropdown({
 
 TeleportTab:CreateButton({
     Name = "Teleport to Selected Portal",
-    Description = "Teleport ke pulau yang dipilih (terverifikasi + fallback)",
+    Description = "Teleport ke pulau W1 / W2 yang dipilih (terverifikasi + fallback)",
     Callback = function()
         local entry = portalLabelToEntry[selectedPortalLabel]
         if not entry then
@@ -520,7 +606,7 @@ TeleportTab:CreateToggle({
         task.spawn(function()
             while autoBuySelectedPortal do
                 local sel = portalLabelToEntry[selectedPortalLabel]
-                local target = sel and firstUnownedUpTo(entryIndex(sel))
+                local target = sel and firstUnownedUpTo(sel.world, entryIndex(sel))
                 if not target then
                     Window:Notify({ Title = "Auto Buy Portal", Content = "Portal terpilih sudah terbuka!", Style = "Success" })
                     break
@@ -534,7 +620,7 @@ TeleportTab:CreateToggle({
 
 TeleportTab:CreateToggle({
     Name = "Auto Buy All / Best Portal",
-    Description = "Beli portal berikutnya yang belum terbuka secara berurutan",
+    Description = "Otomatis beli semua pulau di World tempatmu berada (W1 atau W2) berurutan",
     Default = false,
     Callback = function(enabled)
         autoBuyAllPortals = enabled
@@ -542,9 +628,15 @@ TeleportTab:CreateToggle({
         notifiedPortalWait = {}
         task.spawn(function()
             while autoBuyAllPortals do
-                local target = firstUnownedUpTo(#portalEntries)
+                local curWorld = getCurrentWorld()
+                local list = worldEntries[curWorld] or {}
+                local target = firstUnownedUpTo(curWorld, #list)
                 if not target then
-                    Window:Notify({ Title = "Auto Buy Portal", Content = "Semua pulau sudah terbuka!", Style = "Success" })
+                    Window:Notify({
+                        Title = "Auto Buy Portal",
+                        Content = "Semua pulau di " .. (curWorld == "TimeRift" and "World 2" or "World 1") .. " sudah terbuka!",
+                        Style = "Success",
+                    })
                     break
                 end
                 tryBuyPortal(target, true)
@@ -554,7 +646,7 @@ TeleportTab:CreateToggle({
     end,
 })
 
---// Egg Tab (Auto Hatch: katalog egg otomatis dari config, auto pindah pulau + teleport)
+--// Egg Tab (Auto Hatch: katalog egg W1 & W2 otomatis, auto pindah pulau + teleport)
 EggTab:CreateSection("Auto Hatch")
 
 local EggService = RS:WaitForChild("RemoteServices", 10)
@@ -579,8 +671,9 @@ local hatchDelay = 0.3
 local lastHatchResult = nil
 local debugPrinted = 0
 
--- Titik di area spawn (untuk memicu streaming egg yang tidak punya pulau)
-local BaseHub = Vector3.new(9.7, -496.0, -1641.7)
+-- Titik area spawn W1 & W2 (untuk memicu streaming egg spawn)
+local BaseHubW1 = Vector3.new(9.7, -496.0, -1641.7)
+local BaseHubW2 = Vector3.new(-3.0, 493.8, 7009.0)
 
 -- Posisi egg yang sudah diketahui (cache; ditambah otomatis saat egg termuat)
 local EggCache = {
@@ -595,53 +688,54 @@ local okLE, LaunchEggConfig = pcall(function()
     return require(RS.Shared.Pets.LaunchEggConfig)
 end)
 
-local portalById = {}
-for _, e in ipairs(portalEntries) do portalById[e.id] = e end
-
-local regularEggs, specialEggs = {}, {}
+local w1Eggs, w2Eggs, specialEggs = {}, {}, {}
 
 if okLE and type(LaunchEggConfig) == "table" then
     for key, cfg in pairs(LaunchEggConfig) do
         if type(key) == "string" and type(cfg) == "table" and type(cfg.Pets) == "table" then
             local skip = cfg.Retired or cfg.ShowcaseOnly or cfg.Limited or key == "Test"
             if not skip then
-                local entry = cfg.Island and portalById[cfg.Island] or nil
-                local special = (cfg.Isolated == true) or (cfg.World ~= nil)
-                    or (cfg.Island ~= nil and entry == nil)
+                local wKey = (cfg.World == "TimeRift") and "TimeRift" or "Main"
+                local entry = cfg.Island and portalByWorldId[wKey .. ":" .. cfg.Island] or nil
+                local special = (cfg.Isolated == true) or (cfg.Island ~= nil and entry == nil)
                 local info = {
                     key = key,
                     price = tonumber(cfg.Price) or 0,
+                    world = wKey,
                     island = entry,
                     special = special,
-                    world = cfg.World,
                     order = entry and entryIndex(entry) or 0,
                 }
                 if special then
                     info.label = "[Special] " .. key .. " • " .. formatHugeNumber(info.price)
-                        .. (cfg.World and (" (" .. tostring(cfg.World) .. ")") or "")
                     table.insert(specialEggs, info)
-                else
-                    info.label = key .. " • " .. formatHugeNumber(info.price)
+                elseif wKey == "TimeRift" then
+                    info.label = "[W2] " .. key .. " • " .. formatHugeNumber(info.price)
                         .. " [" .. (entry and entry.id or "Spawn") .. "]"
-                    table.insert(regularEggs, info)
+                    table.insert(w2Eggs, info)
+                else
+                    info.label = "[W1] " .. key .. " • " .. formatHugeNumber(info.price)
+                        .. " [" .. (entry and entry.id or "Spawn") .. "]"
+                    table.insert(w1Eggs, info)
                 end
             end
         end
     end
 end
 
-table.sort(regularEggs, function(a, b)
-    if a.order ~= b.order then return a.order < b.order end
-    if a.price ~= b.price then return a.price < b.price end
-    return a.key < b.key
-end)
-table.sort(specialEggs, function(a, b)
-    if a.price ~= b.price then return a.price < b.price end
-    return a.key < b.key
-end)
+local function sortEggList(list)
+    table.sort(list, function(a, b)
+        if a.order ~= b.order then return a.order < b.order end
+        if a.price ~= b.price then return a.price < b.price end
+        return a.key < b.key
+    end)
+end
+sortEggList(w1Eggs)
+sortEggList(w2Eggs)
+sortEggList(specialEggs)
 
 local eggOptions, eggByLabel = {}, {}
-for _, list in ipairs({ regularEggs, specialEggs }) do
+for _, list in ipairs({ w1Eggs, w2Eggs, specialEggs }) do
     for _, info in ipairs(list) do
         table.insert(eggOptions, info.label)
         eggByLabel[info.label] = info
@@ -673,7 +767,7 @@ end
 
 local lastEggTravel = {}
 
--- Pindah ke area egg (pulau / spawn) lalu tunggu egg dimuat (streaming)
+-- Pindah ke area egg (pulau / spawn W1 atau W2) lalu tunggu egg dimuat
 local function goToEggArea(info)
     if info.special then return end
     local hrp = getHRP()
@@ -686,14 +780,14 @@ local function goToEggArea(info)
     lastEggTravel[info.key] = tick()
 
     if info.island then
-        local landing = okLandings and type(IslandLandings) == "table" and IslandLandings[info.island.id]
-        local lp = type(landing) == "table" and landing.Position
+        local lp = info.island.landingPos
         if not (typeof(lp) == "Vector3" and (hrp.Position - lp).Magnitude < 600) then
             travelToPortal(info.island)
         end
     else
-        if (hrp.Position - BaseHub).Magnitude > 400 then
-            hrp.CFrame = CFrame.new(BaseHub + Vector3.new(0, 4, 0))
+        local hub = (info.world == "TimeRift") and BaseHubW2 or BaseHubW1
+        if (hrp.Position - hub).Magnitude > 400 then
+            hrp.CFrame = CFrame.new(hub + Vector3.new(0, 4, 0))
         end
     end
 
@@ -808,7 +902,7 @@ EggTab:CreateButton({
             return
         end
         task.spawn(function()
-            lastEggTravel[info.key] = nil -- abaikan cooldown untuk klik manual
+            lastEggTravel[info.key] = nil
             local found = ensureNearEgg(info, false)
             Window:Notify({
                 Title = "Teleport Egg",
@@ -857,7 +951,7 @@ EggTab:CreateToggle({
 
                         if selectedHatchMode == "Max" then
                             if loops % 8 == 1 then lastGoodIdx = 1 end
-                            local coins = getPlayerCoins()
+                            local coins = getPlayerCoins(info.world)
                             local hatched, tried = false, false
                             for i = lastGoodIdx, #HatchCounts do
                                 if not autoHatchEnabled then break end
