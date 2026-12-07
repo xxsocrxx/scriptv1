@@ -136,6 +136,218 @@ FarmTab:CreateToggle({
 --// Egg Tab
 EggTab:CreateSection("Auto Hatch")
 
+--// Egg Tab (Auto Hatch: deteksi egg otomatis, 1 / 3 / 8 / Max)
+EggTab:CreateSection("Auto Hatch")
+
+local EggService = RS:WaitForChild("RemoteServices", 10)
+    and RS.RemoteServices:WaitForChild("EggService", 10)
+local EggHatchRequested = EggService and EggService:WaitForChild("RE", 10)
+    and EggService.RE:WaitForChild("EggHatchRequested", 10)
+local EggHatchResult = EggService and EggService:FindFirstChild("RE")
+    and EggService.RE:FindFirstChild("EggHatchResult")
+
+if not EggHatchRequested then
+    warn("[Obsidian Hub] EggHatchRequested tidak ditemukan")
+end
+
+local HatchCounts = { 8, 3, 1 } -- urutan dari terbesar (untuk Max)
+local eggSeq = 0
+local selectedEgg = nil
+local selectedHatchMode = "1"
+local autoHatchEnabled = false
+local hatchDelay = 0.3 -- jeda antar hatch (detik)
+local lastHatchResult = nil
+local debugPrinted = 0
+
+-- Deteksi semua egg yang ada di Workspace.Eggs
+local function scanEggs()
+    local names, seen = {}, {}
+    local root = workspace:FindFirstChild("Eggs")
+    if root then
+        for _, child in ipairs(root:GetChildren()) do
+            if not seen[child.Name] and (child:FindFirstChild("Egg") or child:IsA("BasePart")) then
+                seen[child.Name] = true
+                table.insert(names, child.Name)
+            end
+        end
+    end
+    table.sort(names)
+    return names
+end
+
+local function getEggPosition(eggName)
+    local root = workspace:FindFirstChild("Eggs")
+    local folder = root and root:FindFirstChild(eggName)
+    if not folder then return nil end
+    local part = folder:FindFirstChild("Egg") or folder
+    local ok, pos = pcall(function()
+        return part:IsA("Model") and part:GetPivot().Position or part.Position
+    end)
+    if ok and typeof(pos) == "Vector3" then return pos end
+    return nil
+end
+
+-- Dekati egg hanya jika jauh (tidak teleport berulang kalau sudah dekat)
+local function ensureNearEgg(eggName, tight)
+    local pos = getEggPosition(eggName)
+    local hrp = getHRP()
+    if not (pos and hrp) then return end
+    local limit = tight and 6 or 18
+    if (hrp.Position - pos).Magnitude > limit then
+        local offset = tight and Vector3.new(0, 3, 0) or Vector3.new(0, 3, 7)
+        hrp.CFrame = CFrame.new(pos + offset)
+        task.wait(0.3)
+    end
+end
+
+-- Dengarkan hasil hatch dari server
+if EggHatchResult then
+    EggHatchResult.OnClientEvent:Connect(function(res)
+        lastHatchResult = res
+        if debugPrinted < 5 then
+            debugPrinted = debugPrinted + 1
+            if type(res) == "table" then
+                local t = {}
+                for k, v in pairs(res) do table.insert(t, tostring(k) .. "=" .. tostring(v)) end
+                print("[Obsidian Hub] EggHatchResult {" .. table.concat(t, ", ") .. "}")
+            else
+                print("[Obsidian Hub] EggHatchResult " .. tostring(res))
+            end
+        end
+    end)
+end
+
+local function resultFailed(res)
+    if type(res) ~= "table" then return false end
+    return res.Success == false or res.Ok == false or res.Error ~= nil or res.Reason ~= nil
+end
+
+-- Kirim hatch, tunggu hasil. return: ok, errString
+local function fireHatch(eggName, count)
+    if not EggHatchRequested then return false, "no remote" end
+    eggSeq = eggSeq + 1
+    lastHatchResult = nil
+    EggHatchRequested:FireServer({
+        Egg = eggName,
+        Count = count,
+        Seq = eggSeq,
+        Auto = true,
+    })
+
+    local t = 0
+    while t < 3 and lastHatchResult == nil do
+        task.wait(0.05)
+        t = t + 0.05
+    end
+
+    local res = lastHatchResult
+    if res == nil then
+        return true, nil -- tidak ada balasan: anggap diterima
+    end
+    if resultFailed(res) then
+        return false, tostring(res.Error or res.Reason or "failed")
+    end
+    return true, nil
+end
+
+local eggOptions = scanEggs()
+selectedEgg = eggOptions[1]
+
+local eggDropdown = EggTab:CreateDropdown({
+    Name = "Select Egg",
+    Options = eggOptions,
+    Default = selectedEgg,
+    Callback = function(option)
+        selectedEgg = option
+    end,
+})
+
+EggTab:CreateButton({
+    Name = "Refresh Egg List",
+    Description = "Scan ulang egg yang terdeteksi di pulau ini",
+    Callback = function()
+        eggOptions = scanEggs()
+        if not selectedEgg or not table.find(eggOptions, selectedEgg) then
+            selectedEgg = eggOptions[1]
+        end
+        for _, m in ipairs({ "Refresh", "SetOptions", "UpdateOptions" }) do
+            if type(eggDropdown) == "table" and type(eggDropdown[m]) == "function" then
+                pcall(eggDropdown[m], eggDropdown, eggOptions)
+                break
+            end
+        end
+        Window:Notify({
+            Title = "Egg List",
+            Content = #eggOptions .. " egg terdeteksi: " .. table.concat(eggOptions, ", "),
+            Style = "Success",
+        })
+    end,
+})
+
+EggTab:CreateDropdown({
+    Name = "Hatch Amount",
+    Options = { "1", "3", "8", "Max" },
+    Default = "1",
+    Callback = function(option)
+        selectedHatchMode = option
+    end,
+})
+
+EggTab:CreateToggle({
+    Name = "Auto Hatch",
+    Description = "Auto hatch egg terpilih (Max = jumlah terbesar yang bisa)",
+    Default = false,
+    Callback = function(enabled)
+        autoHatchEnabled = enabled
+        if not enabled then return end
+        task.spawn(function()
+            local loops = 0
+            local lastGoodIdx = 1
+            local tight = false
+            while autoHatchEnabled do
+                if not selectedEgg then
+                    selectedEgg = scanEggs()[1]
+                    task.wait(1)
+                else
+                    loops = loops + 1
+                    ensureNearEgg(selectedEgg, tight)
+
+                    if selectedHatchMode == "Max" then
+                        -- cek ulang opsi terbesar tiap 8 putaran (coin bisa bertambah)
+                        if loops % 8 == 1 then lastGoodIdx = 1 end
+                        local hatched = false
+                        for i = lastGoodIdx, #HatchCounts do
+                            if not autoHatchEnabled then break end
+                            local ok, err = fireHatch(selectedEgg, HatchCounts[i])
+                            if ok then
+                                lastGoodIdx = i
+                                hatched = true
+                                tight = false
+                                break
+                            elseif err and string.find(string.lower(err), "far") then
+                                tight = true
+                                ensureNearEgg(selectedEgg, true)
+                                break
+                            end
+                        end
+                        if not hatched then task.wait(1) end
+                    else
+                        local ok, err = fireHatch(selectedEgg, tonumber(selectedHatchMode) or 1)
+                        if ok then
+                            tight = false
+                        elseif err and string.find(string.lower(err), "far") then
+                            tight = true
+                        else
+                            task.wait(1) -- coin kurang / egg terkunci
+                        end
+                    end
+                    task.wait(hatchDelay)
+                end
+            end
+        end)
+    end,
+})
+
 --// Teleports Tab (IslandConfig + Travel + Auto Buy Selected / All Portal)
 --// Teleports Tab (Auto Teleport Portal + Auto Buy Berurutan + Masuk Pulau)
 TeleportTab:CreateSection("Portals & Teleports")
