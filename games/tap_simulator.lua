@@ -670,7 +670,7 @@ TeleportTab:CreateToggle({
     end,
 })
 
---// Auto Farm Tab -> Treasure Map (Direct Teleport X + Anti-Jatuh + 100% Perfect Dig)
+--// Auto Farm Tab -> Treasure Map (Direct Teleport X + Auto Sync + 100% Perfect Dig)
 FarmTab:CreateSection("Treasure Map")
 
 local TreasureHuntService = waitPath(RS, "RemoteServices", "TreasureHuntService")
@@ -744,51 +744,51 @@ local function hasGroundAt(spot)
     return workspace:Raycast(spot + Vector3.new(0, 6, 0), Vector3.new(0, -18, 0), params) ~= nil
 end
 
-local function teleportDirectToX(th, spot)
+local function teleportDirectToX(th, spot, doJump)
     local lp = Players.LocalPlayer
-    local hrp = getHRP()
-    if not (hrp and typeof(spot) == "Vector3") then return false end
-
-    -- 1) Langsung pindah & Anchor sementara supaya tidak jatuh saat lantai sedang stream
-    hrp.Anchored = true
-    hrp.CFrame = CFrame.new(spot + Vector3.new(0, 2.5, 0))
-    pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero end)
-    pcall(function()
-        if lp and lp.RequestStreamAroundAsync then
-            lp:RequestStreamAroundAsync(spot)
-        end
-    end)
-
-    -- Tunggu lantai di bawah X ter-load (maks 2.5 detik)
-    local t = 0
-    while t < 2.5 and not hasGroundAt(spot) and autoTreasureEnabled do
-        hrp.CFrame = CFrame.new(spot + Vector3.new(0, 2.5, 0))
-        task.wait(0.15)
-        t = t + 0.15
-    end
-
-    -- Fallback: kalau lantai masih kosong (misal pulau di world/area jauh), baru travelToPortal sekali
-    if not hasGroundAt(spot) and th and th.Island and portalByName[th.Island] then
-        hrp.Anchored = false
-        travelToPortal(portalByName[th.Island])
-        task.wait(0.8)
-        hrp = getHRP()
-        if not hrp then return false end
-        hrp.CFrame = CFrame.new(spot + Vector3.new(0, 2.5, 0))
-    end
-
-    -- 2) Lepas Anchor & pancing 1 langkah kecil otomatis biar server sync posisi
-    hrp.Anchored = false
-    hrp.CFrame = CFrame.new(spot + Vector3.new(0, 2.5, 0))
-    pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero end)
-
     local char = lp and lp.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = getHRP()
+    if not (char and hrp and typeof(spot) == "Vector3") then return false end
+
+    -- Stream area sekitar X jika lantai belum ada
+    if not hasGroundAt(spot) then
+        pcall(function()
+            if lp and lp.RequestStreamAroundAsync then
+                lp:RequestStreamAroundAsync(spot)
+            end
+        end)
+        hrp.Anchored = true
+        char:PivotTo(CFrame.new(spot + Vector3.new(0, 3, 0)))
+        local t = 0
+        while t < 2.0 and not hasGroundAt(spot) and autoTreasureEnabled do
+            task.wait(0.15)
+            t = t + 0.15
+        end
+        hrp.Anchored = false
+        if not hasGroundAt(spot) and th and th.Island and portalByName[th.Island] then
+            travelToPortal(portalByName[th.Island])
+            task.wait(0.8)
+            char = lp.Character
+            hrp = getHRP()
+            if not (char and hrp) then return false end
+        end
+    end
+
+    -- Pindahkan seluruh model karakter tepat ke atas X (tanpa Anchor)
+    hrp.Anchored = false
+    char:PivotTo(CFrame.new(spot + Vector3.new(0, 3, 0)))
+    task.wait(0.1)
+
+    -- Simulasikan input jalan singkat otomatis biar server langsung sync posisi (AFK-friendly)
+    local hum = char:FindFirstChildOfClass("Humanoid")
     if hum then
-        hum:MoveTo(spot + Vector3.new(1.2, 0, 0))
-        task.wait(0.3)
-        hum:MoveTo(spot)
+        if doJump then hum.Jump = true end
+        hum:Move(Vector3.new(1, 0, 0), false)
         task.wait(0.25)
+        hum:Move(Vector3.new(-1, 0, 0), false)
+        task.wait(0.25)
+        hum:Move(Vector3.zero, false)
+        task.wait(0.15)
     else
         task.wait(0.4)
     end
@@ -805,7 +805,7 @@ local function runPerfectDigSession(th)
     end
 
     local spot = Vector3.new(th.X, th.Y, th.Z)
-    teleportDirectToX(th, spot)
+    teleportDirectToX(th, spot, false)
 
     local res = nil
     for attempt = 1, 3 do
@@ -822,7 +822,7 @@ local function runPerfectDigSession(th)
         warn(("[TreasureDebug] Begin #%d gagal: %s | Dist=%.1f | Ground=%s"):format(
             attempt, fmtTbl(r), hrp and (hrp.Position - spot).Magnitude or -1, tostring(hasGroundAt(spot))
         ))
-        teleportDirectToX(th, spot)
+        teleportDirectToX(th, spot, true)
         task.wait(0.4)
     end
 
@@ -923,7 +923,7 @@ FarmTab:CreateDropdown({
 
 FarmTab:CreateToggle({
     Name = "Auto Treasure Map (Perfect Dig)",
-    Description = "Teleport ke tanda X (anti-jatuh) & 100% Perfect Dig",
+    Description = "Teleport ke tanda X (auto sync) & 100% Perfect Dig",
     Default = false,
     Callback = function(enabled)
         autoTreasureEnabled = enabled
