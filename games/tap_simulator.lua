@@ -303,13 +303,34 @@ local function tryBuyPortal(entry, notifyIfPoor)
         return false
     end
 
-        pcall(function()
+    -- Teleport ke depan gerbang portal (IslandLandings[id].From) sebelum membeli
+    local char = game:GetService("Players").LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local oldCF = hrp and hrp.CFrame or nil
+
+    if hrp and okLandings and type(IslandLandings) == "table" then
+        local landing = IslandLandings[entry.id]
+        local gatePos = type(landing) == "table" and (landing.From or landing.Position)
+        if typeof(gatePos) == "Vector3" and (hrp.Position - gatePos).Magnitude > 12 then
+            hrp.CFrame = CFrame.new(gatePos + Vector3.new(0, 4, 0))
+            task.wait(0.25)
+        end
+    end
+
+    pcall(function()
         IslandUnlockRequested:FireServer({
             Action = "Purchase",
             Island = entry.id,
         })
     end)
-    return true
+
+    -- Tunggu sebentar balasan IslandUnlockResult; kalau belum terbuka baru balik ke oldCF
+    task.wait(0.45)
+    if not unlockedPortals[entry.id] and oldCF and hrp and hrp.Parent then
+        hrp.CFrame = oldCF
+    end
+
+    return unlockedPortals[entry.id] == true
 end
 
 TeleportTab:CreateDropdown({
