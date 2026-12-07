@@ -136,8 +136,256 @@ FarmTab:CreateToggle({
 --// Egg Tab
 EggTab:CreateSection("Auto Hatch")
 
---// Teleports Tab
+--// Teleports Tab (IslandConfig + Travel + Auto Buy Selected / All Portal)
 TeleportTab:CreateSection("Portals & Teleports")
+
+local IslandService = game:GetService("ReplicatedStorage").RemoteServices.IslandService
+local IslandUnlockRequested = IslandService.RE.IslandUnlockRequested
+local IslandUnlockResult = IslandService.RE:FindFirstChild("IslandUnlockResult")
+local IslandTravel = IslandService.RF.Travel
+
+local okICfg, IslandConfig = pcall(function()
+    return require(game:GetService("ReplicatedStorage").Shared.Progression.IslandConfig)
+end)
+local okLandings, IslandLandings = pcall(function()
+    return require(game:GetService("ReplicatedStorage").Shared.Progression.IslandLandings)
+end)
+local okWCfg, WorldConfig = pcall(function()
+    return require(game:GetService("ReplicatedStorage").Shared.Progression.WorldConfig)
+end)
+
+local function formatHugeNumber(n)
+    n = tonumber(n) or 0
+    local suffixes = {
+        { 1e24, "Sp" }, { 1e21, "Sx" }, { 1e18, "Qi" }, { 1e15, "Qa" },
+        { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" },
+    }
+    for _, s in ipairs(suffixes) do
+        if n >= s[1] then
+            return (string.format("%.2f" .. s[2], n / s[1]):gsub("%.?0+" .. s[2] .. "$", s[2]))
+        end
+    end
+    return tostring(math.floor(n))
+end
+
+local function getPlayerCoins()
+    local lp = game:GetService("Players").LocalPlayer
+    if not lp then return nil end
+
+    if okWCfg and type(WorldConfig) == "table" and type(WorldConfig.GetCoins) == "function" then
+        local okC, val = pcall(WorldConfig.GetCoins, lp)
+        if okC and type(val) == "number" then
+            return val
+        end
+    end
+
+    local ls = lp:FindFirstChild("leaderstats")
+    if ls then
+        for _, name in ipairs({ "Coins", "Taps" }) do
+            local stat = ls:FindFirstChild(name)
+            if stat and type(stat.Value) == "number" then
+                return stat.Value
+            end
+        end
+    end
+    return nil
+end
+
+local portalEntries = {}
+if okICfg and type(IslandConfig) == "table" and type(IslandConfig.Islands) == "table" then
+    for key, info in pairs(IslandConfig.Islands) do
+        if type(info) == "table" then
+            local id = info.IslandName or key
+            local price = tonumber(info.Price) or 0
+            local order = tonumber(info.Order) or 999
+            local label = id .. (price > 0 and (" • " .. formatHugeNumber(price)) or " (Free)")
+            table.insert(portalEntries, {
+                id = id,
+                portalName = info.PortalName or id,
+                price = price,
+                order = order,
+                label = label,
+            })
+        end
+    end
+end
+
+table.sort(portalEntries, function(a, b)
+    if a.order ~= b.order then
+        return a.order < b.order
+    end
+    return a.price < b.price
+end)
+
+local portalOptions = {}
+local portalLabelToEntry = {}
+for _, entry in ipairs(portalEntries) do
+    table.insert(portalOptions, entry.label)
+    portalLabelToEntry[entry.label] = entry
+end
+
+local selectedPortalLabel = portalOptions[1]
+local autoBuySelectedPortal = false
+local autoBuyAllPortals = false
+local autoPortalDelay = 1.5
+local unlockedPortals = {}
+local notifiedPortalWait = {}
+
+local function travelToPortal(entry)
+    if not entry then return end
+    local ok, res = pcall(function()
+        return IslandTravel:InvokeServer(entry.id)
+    end)
+    if ok and (res == true or (type(res) == "table" and res.Success ~= false)) then
+        return true
+    end
+    -- Fallback ke IslandLandings jika RF.Travel gagal/butuh CFrame
+    if okLandings and type(IslandLandings) == "table" then
+        local landing = IslandLandings[entry.id]
+        local pos = type(landing) == "table" and landing.Position
+        local char = game:GetService("Players").LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp and typeof(pos) == "Vector3" then
+            hrp.CFrame = CFrame.new(pos + Vector3.new(0, 4, 0))
+            return true
+        end
+    end
+    return false
+end
+
+-- Dengarkan hasil unlock dari server
+if IslandUnlockResult then
+    IslandUnlockResult.OnClientEvent:Connect(function(res)
+        if type(res) ~= "table" then return end
+        local name = res.IslandName or res.Island or res.Name
+        if res.Success == true and name then
+            unlockedPortals[name] = true
+            notifiedPortalWait[name] = nil
+            Window:Notify({
+                Title = "Portal Unlocked",
+                Content = "Berhasil membuka pulau: " .. tostring(name),
+                Style = "Success",
+            })
+            -- Langsung masuk ke pulau yang baru terbuka
+            for _, entry in ipairs(portalEntries) do
+                if entry.id == name then
+                    task.delay(0.25, function()
+                        travelToPortal(entry)
+                    end)
+                    break
+                end
+            end
+        elseif res.Success == false and name then
+            local err = tostring(res.Error or res.Reason or "")
+            local low = string.lower(err)
+            if string.find(low, "already") or string.find(low, "owned") or string.find(low, "unlock") then
+                unlockedPortals[name] = true
+            end
+        end
+    end)
+end
+
+local function tryBuyPortal(entry, notifyIfPoor)
+    if not entry or unlockedPortals[entry.id] then
+        return false
+    end
+
+    local coins = getPlayerCoins()
+    if coins ~= nil and entry.price > 0 and coins < entry.price then
+        if notifyIfPoor and not notifiedPortalWait[entry.id] then
+            notifiedPortalWait[entry.id] = true
+            Window:Notify({
+                Title = "Coin Belum Cukup",
+                Content = entry.id .. " butuh " .. formatHugeNumber(entry.price) .. " (punya: " .. formatHugeNumber(coins) .. "). Menunggu coin cukup...",
+                Style = "Warning",
+            })
+        end
+        return false
+    end
+
+    pcall(function()
+        IslandUnlockRequested:FireServer({ IslandName = entry.id })
+    end)
+    return true
+end
+
+TeleportTab:CreateDropdown({
+    Name = "Select Portal",
+    Options = portalOptions,
+    Default = selectedPortalLabel,
+    Callback = function(option)
+        selectedPortalLabel = option
+        notifiedPortalWait = {}
+    end,
+})
+
+TeleportTab:CreateButton({
+    Name = "Teleport to Selected Portal",
+    Description = "Langsung teleport ke pulau yang dipilih",
+    Callback = function()
+        local entry = portalLabelToEntry[selectedPortalLabel]
+        if entry then
+            travelToPortal(entry)
+        end
+    end,
+})
+
+TeleportTab:CreateToggle({
+    Name = "Auto Buy Selected Portal",
+    Description = "Otomatis buka pulau yang dipilih saat coin cukup",
+    Default = false,
+    Callback = function(enabled)
+        autoBuySelectedPortal = enabled
+        if not enabled then return end
+        notifiedPortalWait = {}
+        task.spawn(function()
+            while autoBuySelectedPortal do
+                local entry = portalLabelToEntry[selectedPortalLabel]
+                if entry and not unlockedPortals[entry.id] then
+                    tryBuyPortal(entry, true)
+                end
+                task.wait(autoPortalDelay)
+            end
+        end)
+    end,
+})
+
+TeleportTab:CreateToggle({
+    Name = "Auto Buy All / Best Portal",
+    Description = "Otomatis buka semua pulau berurutan saat coin cukup",
+    Default = false,
+    Callback = function(enabled)
+        autoBuyAllPortals = enabled
+        if not enabled then return end
+        notifiedPortalWait = {}
+        task.spawn(function()
+            while autoBuyAllPortals do
+                local remaining = 0
+                local notifiedOnce = false
+                for _, entry in ipairs(portalEntries) do
+                    if not autoBuyAllPortals then break end
+                    if not unlockedPortals[entry.id] then
+                        remaining = remaining + 1
+                        local sent = tryBuyPortal(entry, not notifiedOnce)
+                        if not sent then
+                            notifiedOnce = true
+                        end
+                        task.wait(0.25)
+                    end
+                end
+                if remaining == 0 then
+                    Window:Notify({
+                        Title = "Auto Buy Portal",
+                        Content = "Semua pulau sudah terbuka!",
+                        Style = "Success",
+                    })
+                    break
+                end
+                task.wait(autoPortalDelay)
+            end
+        end)
+    end,
+})
 
 --// Event Tab
 EventTab:CreateSection("Rewards")
