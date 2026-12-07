@@ -451,92 +451,14 @@ local function firstUnownedUpTo(worldKey, maxIdx)
     return nil
 end
 
-local okICtrl, IslandController = pcall(function()
-    return require(RS.Controllers.Game.IslandController)
-end)
-
--- Cari posisi tepat di depan portal "Spawn" pada pulau tujuan (lingkaran merah)
-local function getFrontOfSpawnPortalCFrame(entry)
-    local root = (entry.world == "TimeRift")
-        and workspace:FindFirstChild("World2")
-        or workspace:FindFirstChild("Ts2Islands")
-    local islFolder = root and root:FindFirstChild(entry.id)
-    if not islFolder then return nil end
-
-    local portalPart = nil
-    for _, d in ipairs(islFolder:GetDescendants()) do
-        if d.Name == "SpawnTitle" and d.Parent then
-            portalPart = d.Parent:FindFirstChild("Portal") or (d:IsA("BasePart") and d) or nil
-            if portalPart then break end
-        elseif d.Name == "Spawn" and d:IsA("Model") and d.Parent and d.Parent.Name == "Portal" then
-            portalPart = d:FindFirstChild("Portal_Hitbox") or d.Parent:FindFirstChild("Portal") or d
-            break
-        end
-    end
-    if not portalPart then return nil end
-
-    local cf = portalPart:IsA("Model") and portalPart:GetPivot() or portalPart.CFrame
-    local center = entry.landingPos or cf.Position
-
-    -- Pilih sisi depan portal (yang paling mengarah ke tengah pulau / jalan)
-    local candA = cf.Position + cf.LookVector * 14
-    local candB = cf.Position - cf.LookVector * 14
-    local front = ((candA - center).Magnitude <= (candB - center).Magnitude) and candA or candB
-
-    -- Raycast ke bawah supaya pas berdiri di atas jalan (tidak melayang / tembus)
-    local char = Players.LocalPlayer and Players.LocalPlayer.Character
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = char and { char } or {}
-    local ray = workspace:Raycast(front + Vector3.new(0, 12, 0), Vector3.new(0, -35, 0), params)
-    local finalPos = ray and (ray.Position + Vector3.new(0, 3, 0)) or (front + Vector3.new(0, -2, 0))
-
-    -- Menghadap membelakangi portal Spawn (sama seperti screenshot)
-    return CFrame.lookAt(finalPos, finalPos + (finalPos - Vector3.new(cf.Position.X, finalPos.Y, cf.Position.Z)))
-end
-
-local function travelToPortal(entry, eggName)
+local function travelToPortal(entry)
     if not entry then return false end
-
-    local target = entry.landingPos
-    local isRift = (entry.world == "TimeRift")
-    local moved = false
-
-    -- 1) Teleport resmi game (support W1 <-> W2)
-    if okICtrl and type(IslandController) == "table" and type(IslandController.TravelFromMenu) == "function" and isIslandOwned(entry) then
-        for attempt = 1, 2 do
-            local ok, started = pcall(function()
-                return IslandController:TravelFromMenu(entry.id, nil, eggName, isRift)
-            end)
-            if ok and started == true then
-                task.wait(1.3)
-                moved = true
-                break
-            end
-            task.wait(0.8)
-        end
+    local hrp = getHRP()
+    if hrp and entry.landingPos then
+        hrp.CFrame = CFrame.new(entry.landingPos + Vector3.new(0, 4, 0))
+        return true
     end
-
-    -- 2) Fallback jika pulau belum dibuka / TravelFromMenu gagal
-    if not moved then
-        local hrp = getHRP()
-        if hrp and target then
-            hrp.CFrame = CFrame.new(target + Vector3.new(0, 4, 0))
-            task.wait(0.5)
-            moved = true
-        end
-    end
-
-    -- 3) Jika bukan teleport ke Egg, rapikan posisi tepat di depan portal "Spawn" (lingkaran merah)
-    if moved and not eggName then
-        local frontCF = getFrontOfSpawnPortalCFrame(entry)
-        local hrp = getHRP()
-        if frontCF and hrp then
-            hrp.CFrame = frontCF
-        end
-    end
-
-    return moved
+    return false
 end
 
 local function bindUnlockResult(remote, worldKey)
