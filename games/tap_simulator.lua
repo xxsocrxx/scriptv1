@@ -652,26 +652,6 @@ TeleportTab:CreateDropdown({
     end,
 })
 
-TeleportTab:CreateButton({
-    Name = "Teleport to Selected Portal",
-    Description = "Teleport resmi ke pulau W1 / W2 yang dipilih",
-    Callback = function()
-        local entry = portalLabelToEntry[selectedPortalLabel]
-        if not entry then
-            Window:Notify({ Title = "Teleport", Content = "Pilih portal dulu.", Style = "Warning" })
-            return
-        end
-        task.spawn(function()
-            local ok = travelToPortal(entry)
-            Window:Notify({
-                Title = "Teleport",
-                Content = ok and ("Teleport ke " .. entry.id) or ("Gagal teleport ke " .. entry.id),
-                Style = ok and "Success" or "Warning",
-            })
-        end)
-    end,
-})
-
 TeleportTab:CreateToggle({
     Name = "Auto Buy Selected Portal",
     Description = "Beli berurutan sampai portal terpilih (skip otomatis portal yang sudah dimiliki)",
