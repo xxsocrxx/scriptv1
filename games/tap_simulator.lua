@@ -133,10 +133,7 @@ FarmTab:CreateToggle({
     end,
 })
 
---// Egg Tab
-EggTab:CreateSection("Auto Hatch")
-
---// Egg Tab (Auto Hatch: deteksi egg otomatis, 1 / 3 / 8 / Max)
+--// Egg Tab (Auto Hatch: deteksi egg otomatis, auto pindah pulau, 1 / 3 / 8 / Max)
 EggTab:CreateSection("Auto Hatch")
 
 local EggService = RS:WaitForChild("RemoteServices", 10)
@@ -150,29 +147,46 @@ if not EggHatchRequested then
     warn("[Obsidian Hub] EggHatchRequested tidak ditemukan")
 end
 
-local HatchCounts = { 8, 3, 1 } -- urutan dari terbesar (untuk Max)
+local HatchCounts = { 8, 3, 1 }
 local eggSeq = 0
 local selectedEgg = nil
 local selectedHatchMode = "1"
 local autoHatchEnabled = false
-local hatchDelay = 0.3 -- jeda antar hatch (detik)
+local hatchDelay = 0.3
 local lastHatchResult = nil
 local debugPrinted = 0
 
--- Deteksi semua egg yang ada di Workspace.Eggs
-local function scanEggs()
-    local names, seen = {}, {}
-    local root = workspace:FindFirstChild("Eggs")
-    if root then
-        for _, child in ipairs(root:GetChildren()) do
-            if not seen[child.Name] and (child:FindFirstChild("Egg") or child:IsA("BasePart")) then
-                seen[child.Name] = true
-                table.insert(names, child.Name)
+--// Cache egg: nama -> { pos = Vector3, island = entry|nil }
+local EggCache = {
+    Pumpkin  = { pos = Vector3.new(-134.8, 885.7, -1725.3) },
+    Mushroom = { pos = Vector3.new(-5.9, 2032.2, -1924.8) },
+    Mycelium = { pos = Vector3.new(-21.1, 2033.0, -1931.9) },
+}
+
+-- Tentukan pulau egg dari posisi (landing terdekat dengan ketinggian mirip)
+local function islandForPos(pos)
+    local best, bestD
+    if okLandings and type(IslandLandings) == "table" then
+        for _, e in ipairs(portalEntries) do
+            local l = IslandLandings[e.id]
+            local p = type(l) == "table" and l.Position
+            if typeof(p) == "Vector3" and math.abs(p.Y - pos.Y) < 200 then
+                local d = (p - pos).Magnitude
+                if not bestD or d < bestD then
+                    best, bestD = e, d
+                end
             end
         end
     end
-    table.sort(names)
-    return names
+    return best
+end
+
+local function cacheEgg(name, pos)
+    EggCache[name] = { pos = pos, island = islandForPos(pos) }
+end
+
+for name, info in pairs(EggCache) do
+    info.island = islandForPos(info.pos)
 end
 
 local function getEggPosition(eggName)
@@ -187,9 +201,68 @@ local function getEggPosition(eggName)
     return nil
 end
 
--- Dekati egg hanya jika jauh (tidak teleport berulang kalau sudah dekat)
+-- Scan egg yang sedang dimuat -> masuk cache; kembalikan daftar nama (urut pulau)
+local function scanEggs()
+    local root = workspace:FindFirstChild("Eggs")
+    if root then
+        for _, child in ipairs(root:GetChildren()) do
+            local pos = getEggPosition(child.Name)
+            if pos then cacheEgg(child.Name, pos) end
+        end
+    end
+    local names = {}
+    for name in pairs(EggCache) do table.insert(names, name) end
+    table.sort(names, function(a, b)
+        local ia = EggCache[a].island and entryIndex(EggCache[a].island) or 0
+        local ib = EggCache[b].island and entryIndex(EggCache[b].island) or 0
+        if ia ~= ib then return ia < ib end
+        return a < b
+    end)
+    return names
+end
+
+--// Pindah pulau dengan verifikasi (hanya RF.Travel)
+local function travelStrict(entry)
+    local landing = okLandings and type(IslandLandings) == "table" and IslandLandings[entry.id]
+    local target = type(landing) == "table" and landing.Position or nil
+    if not (IslandTravel and typeof(target) == "Vector3") then return false end
+    pcall(function() IslandTravel:InvokeServer(entry.id) end)
+    task.wait(0.8)
+    local hrp = getHRP()
+    return hrp ~= nil and (hrp.Position - target).Magnitude < 250
+end
+
+local lastEggTravel = {}
+
+local function goToEggIsland(eggName)
+    local info = EggCache[eggName]
+    if not (info and info.island) then return end
+    local hrp = getHRP()
+    if not hrp then return end
+    if (hrp.Position - info.pos).Magnitude < 500 then return end -- sudah di pulau itu
+    if lastEggTravel[eggName] and tick() - lastEggTravel[eggName] < 8 then return end
+    lastEggTravel[eggName] = tick()
+
+    travelToPortal(info.island)
+
+    -- tunggu egg dimuat (streaming)
+    local t = 0
+    while t < 4 and not getEggPosition(eggName) do
+        task.wait(0.2)
+        t = t + 0.2
+    end
+end
+
+-- Dekati egg (pindah pulau dulu bila perlu); tidak teleport kalau sudah dekat
 local function ensureNearEgg(eggName, tight)
     local pos = getEggPosition(eggName)
+    if pos then
+        cacheEgg(eggName, pos)
+    else
+        goToEggIsland(eggName)
+        pos = getEggPosition(eggName) or (EggCache[eggName] and EggCache[eggName].pos)
+    end
+
     local hrp = getHRP()
     if not (pos and hrp) then return end
     local limit = tight and 6 or 18
@@ -200,7 +273,7 @@ local function ensureNearEgg(eggName, tight)
     end
 end
 
--- Dengarkan hasil hatch dari server
+--// Hasil hatch dari server
 if EggHatchResult then
     EggHatchResult.OnClientEvent:Connect(function(res)
         lastHatchResult = res
@@ -222,7 +295,6 @@ local function resultFailed(res)
     return res.Success == false or res.Ok == false or res.Error ~= nil or res.Reason ~= nil
 end
 
--- Kirim hatch, tunggu hasil. return: ok, errString
 local function fireHatch(eggName, count)
     if not EggHatchRequested then return false, "no remote" end
     eggSeq = eggSeq + 1
@@ -241,15 +313,14 @@ local function fireHatch(eggName, count)
     end
 
     local res = lastHatchResult
-    if res == nil then
-        return true, nil -- tidak ada balasan: anggap diterima
-    end
+    if res == nil then return true, nil end
     if resultFailed(res) then
         return false, tostring(res.Error or res.Reason or "failed")
     end
     return true, nil
 end
 
+--// UI
 local eggOptions = scanEggs()
 selectedEgg = eggOptions[1]
 
@@ -262,25 +333,55 @@ local eggDropdown = EggTab:CreateDropdown({
     end,
 })
 
+local function refreshEggDropdown()
+    eggOptions = scanEggs()
+    if not selectedEgg or not EggCache[selectedEgg] then
+        selectedEgg = eggOptions[1]
+    end
+    for _, m in ipairs({ "Refresh", "SetOptions", "UpdateOptions" }) do
+        if type(eggDropdown) == "table" and type(eggDropdown[m]) == "function" then
+            pcall(eggDropdown[m], eggDropdown, eggOptions)
+            break
+        end
+    end
+end
+
 EggTab:CreateButton({
     Name = "Refresh Egg List",
-    Description = "Scan ulang egg yang terdeteksi di pulau ini",
+    Description = "Scan egg di area sekarang & gabungkan dengan egg yang sudah tersimpan",
     Callback = function()
-        eggOptions = scanEggs()
-        if not selectedEgg or not table.find(eggOptions, selectedEgg) then
-            selectedEgg = eggOptions[1]
-        end
-        for _, m in ipairs({ "Refresh", "SetOptions", "UpdateOptions" }) do
-            if type(eggDropdown) == "table" and type(eggDropdown[m]) == "function" then
-                pcall(eggDropdown[m], eggDropdown, eggOptions)
-                break
-            end
-        end
+        refreshEggDropdown()
         Window:Notify({
             Title = "Egg List",
-            Content = #eggOptions .. " egg terdeteksi: " .. table.concat(eggOptions, ", "),
+            Content = #eggOptions .. " egg: " .. table.concat(eggOptions, ", "),
             Style = "Success",
         })
+    end,
+})
+
+EggTab:CreateButton({
+    Name = "Scan All Islands",
+    Description = "Kunjungi tiap pulau yang sudah terbuka untuk mendeteksi egg-nya, lalu kembali",
+    Callback = function()
+        task.spawn(function()
+            local hrp = getHRP()
+            local startCF = hrp and hrp.CFrame
+            local visited = 0
+            for _, entry in ipairs(portalEntries) do
+                if not travelStrict(entry) then break end -- berhenti di pulau yang belum terbuka
+                visited = visited + 1
+                task.wait(2.5) -- tunggu egg di-stream
+                scanEggs()
+            end
+            hrp = getHRP()
+            if hrp and startCF then hrp.CFrame = startCF end
+            refreshEggDropdown()
+            Window:Notify({
+                Title = "Scan Islands",
+                Content = visited .. " pulau dipindai. Egg: " .. table.concat(eggOptions, ", "),
+                Style = "Success",
+            })
+        end)
     end,
 })
 
@@ -295,7 +396,7 @@ EggTab:CreateDropdown({
 
 EggTab:CreateToggle({
     Name = "Auto Hatch",
-    Description = "Auto hatch egg terpilih (Max = jumlah terbesar yang bisa)",
+    Description = "Auto pindah pulau + teleport ke egg, lalu hatch (Max = jumlah terbesar yang bisa)",
     Default = false,
     Callback = function(enabled)
         autoHatchEnabled = enabled
@@ -313,7 +414,6 @@ EggTab:CreateToggle({
                     ensureNearEgg(selectedEgg, tight)
 
                     if selectedHatchMode == "Max" then
-                        -- cek ulang opsi terbesar tiap 8 putaran (coin bisa bertambah)
                         if loops % 8 == 1 then lastGoodIdx = 1 end
                         local hatched = false
                         for i = lastGoodIdx, #HatchCounts do
@@ -338,7 +438,7 @@ EggTab:CreateToggle({
                         elseif err and string.find(string.lower(err), "far") then
                             tight = true
                         else
-                            task.wait(1) -- coin kurang / egg terkunci
+                            task.wait(1)
                         end
                     end
                     task.wait(hatchDelay)
@@ -348,7 +448,13 @@ EggTab:CreateToggle({
     end,
 })
 
---// Teleports Tab (IslandConfig + Travel + Auto Buy Selected / All Portal)
+-- Cache egg otomatis saat kamu berpindah area (tanpa perlu klik apa pun)
+task.spawn(function()
+    while true do
+        task.wait(5)
+        pcall(scanEggs)
+    end
+end)l + Auto Buy Selected / All Portal)
 --// Teleports Tab (Auto Teleport Portal + Auto Buy Berurutan + Masuk Pulau)
 TeleportTab:CreateSection("Portals & Teleports")
 
