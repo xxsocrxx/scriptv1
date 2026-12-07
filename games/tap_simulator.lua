@@ -47,7 +47,11 @@ FarmTab:CreateToggle({
             while autoTapEnabled do
                 tapSeq = tapSeq + 1
                 local ok, err = pcall(function()
-                    TapRequested:FireServer(tapSeq)
+                    TapRequested:FireServer({
+                        ClientSequence = tapSeq,
+                        Auto = false,
+                        Source = "screen",
+                    })
                 end)
                 if not ok then
                     warn("[Obsidian Hub] Auto Tap error: " .. tostring(err))
