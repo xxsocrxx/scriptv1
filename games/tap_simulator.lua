@@ -465,6 +465,7 @@ local function bindUnlockResult(remote, worldKey)
     if not remote then return end
     remote.OnClientEvent:Connect(function(res)
         if type(res) ~= "table" then return end
+        if res.Action ~= "Purchase" then return end
         local name = res.IslandName or res.Island or res.Name
         if not name then return end
         local pKey = worldKey .. ":" .. tostring(name)
