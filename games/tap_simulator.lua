@@ -1388,12 +1388,22 @@ end
 
 local adventStatusCard = nil
 
+local function setCardSafe(title, content)
+    if not adventStatusCard then return end
+    if type(setthreadidentity) == "function" then
+        pcall(setthreadidentity, 8)
+    elseif type(setidentity) == "function" then
+        pcall(setidentity, 8)
+    end
+    adventStatusCard:Set(title, content)
+end
+
 local function updateAdventStatus()
     if not adventStatusCard then return end
     local data = getProfileData()
     local adv = data and data.AdventCalendar
     if type(adv) ~= "table" then
-        adventStatusCard:Set("Restore Missed Days", "Data Advent belum termuat...")
+        setCardSafe("Restore Missed Days", "Data Advent belum termuat...")
         return
     end
 
@@ -1410,7 +1420,7 @@ local function updateAdventStatus()
     end
 
     if #missedList == 0 then
-        adventStatusCard:Set("Restore Missed Days", "Semua missed days sudah di-claim! (Today: Day " .. tostring(today) .. ")")
+        setCardSafe("Restore Missed Days", "Semua missed days sudah di-claim! (Today: Day " .. tostring(today) .. ")")
         return
     end
 
@@ -1422,7 +1432,7 @@ local function updateAdventStatus()
     for _, d in ipairs(missedList) do table.insert(dayListStr, "Day " .. tostring(d)) end
 
     if need <= 0 then
-        adventStatusCard:Set(
+        setCardSafe(
             "Restore Missed Days • Day " .. tostring(nextMissed) .. " SIAP!",
             string.format(
                 "Syarat terpenuhi: Hatch %d/%d Egg\nBelum di-claim (%d hari): %s",
@@ -1430,7 +1440,7 @@ local function updateAdventStatus()
             )
         )
     else
-        adventStatusCard:Set(
+        setCardSafe(
             "Restore Missed Days • Target: Day " .. tostring(nextMissed),
             string.format(
                 "Syarat: Hatch %d/%d Egg (kurang %d egg lagi)\nBelum di-claim (%d hari): %s",
@@ -1439,7 +1449,6 @@ local function updateAdventStatus()
         )
     end
 end
-
 local function checkAndClaimAdvent(includeRestore)
     if not AdventOpen then return end
     local data = getProfileData()
