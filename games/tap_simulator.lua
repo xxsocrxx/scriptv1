@@ -626,7 +626,7 @@ TeleportTab:CreateToggle({
     end,
 })
 
---// Auto Farm Tab -> Treasure Map (Direct Teleport X + Auto Sync + 100% Perfect Dig)
+--// Auto Farm Tab -> Treasure Map (Teleport 1x ke X + Jalan Sync + 100% Perfect Dig)
 FarmTab:CreateSection("Treasure Map")
 
 local TreasureHuntService = waitPath(RS, "RemoteServices", "TreasureHuntService")
@@ -700,11 +700,37 @@ local function hasGroundAt(spot)
     return workspace:Raycast(spot + Vector3.new(0, 6, 0), Vector3.new(0, -18, 0), params) ~= nil
 end
 
-local function teleportDirectToX(th, spot, doJump)
+local function walkToPoint(targetPos, stopDist, maxTime)
+    local lp = Players.LocalPlayer
+    local char = lp and lp.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then
+        task.wait(0.35)
+        return
+    end
+    hum:MoveTo(targetPos)
+    local t = 0
+    while t < (maxTime or 1.2) and autoTreasureEnabled do
+        local hrp = getHRP()
+        if not hrp then break end
+        local d = Vector3.new(hrp.Position.X - targetPos.X, 0, hrp.Position.Z - targetPos.Z).Magnitude
+        if d <= (stopDist or 2.2) then break end
+        hum:MoveTo(targetPos)
+        task.wait(0.1)
+        t = t + 0.1
+    end
+end
+
+-- Teleport 1x saja ke X (jika jauh), tidak dipanggil ulang saat sudah di dekat X
+local function teleportOnceToX(th, spot)
     local lp = Players.LocalPlayer
     local char = lp and lp.Character
     local hrp = getHRP()
     if not (char and hrp and typeof(spot) == "Vector3") then return false end
+
+    if (hrp.Position - spot).Magnitude <= 12 and hasGroundAt(spot) then
+        return true
+    end
 
     if not hasGroundAt(spot) then
         pcall(function()
@@ -730,29 +756,22 @@ local function teleportDirectToX(th, spot, doJump)
     end
 
     hrp.Anchored = false
-    local startPos = spot + Vector3.new(5, 3, 0)
-    char:PivotTo(CFrame.new(startPos))
-    task.wait(0.15)
-
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if hum then
-        if doJump then hum.Jump = true end
-        hum:MoveTo(spot)
-        local t = 0
-        while t < 1.2 and autoTreasureEnabled do
-            hrp = getHRP()
-            if not hrp or Vector3.new(hrp.Position.X - spot.X, 0, hrp.Position.Z - spot.Z).Magnitude <= 2.5 then
-                break
-            end
-            hum:MoveTo(spot)
-            task.wait(0.1)
-            t = t + 0.1
-        end
-        task.wait(0.15)
-    else
-        task.wait(0.4)
-    end
+    char:PivotTo(CFrame.new(spot + Vector3.new(0, 3, 0)))
+    task.wait(0.2)
     return true
+end
+
+-- Jalan beberapa stud keluar dari X lalu jalan balik ke X (tanpa teleport, anti-lag)
+local function walkStepToX(spot, offsetVec, doJump)
+    local lp = Players.LocalPlayer
+    local char = lp and lp.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum and doJump then
+        hum.Jump = true
+    end
+    walkToPoint(spot + (offsetVec or Vector3.new(5, 0, 0)), 2.2, 0.9)
+    walkToPoint(spot, 2.0, 1.0)
+    task.wait(0.15)
 end
 
 local function runPerfectDigSession(th)
@@ -764,8 +783,21 @@ local function runPerfectDigSession(th)
     end
 
     local spot = Vector3.new(th.X, th.Y, th.Z)
-    teleportDirectToX(th, spot, true)
 
+    -- 1) Teleport 1x ke X
+    if not teleportOnceToX(th, spot) then
+        return false
+    end
+
+    -- 2) Jalan keluar sedikit lalu jalan balik ke X
+    local walkOffsets = {
+        Vector3.new(5, 0, 0),
+        Vector3.new(0, 0, 5),
+        Vector3.new(-5, 0, 0),
+    }
+    walkStepToX(spot, walkOffsets[1], true)
+
+    -- 3) Coba Begin; kalau gagal karena ping/delay, HANYA jalan ulang (tidak teleport ulang)
     local res = nil
     for attempt = 1, 3 do
         if not autoTreasureEnabled then break end
@@ -777,8 +809,11 @@ local function runPerfectDigSession(th)
             res = r
             break
         end
-        teleportDirectToX(th, spot, true)
-        task.wait(0.4)
+        local hrp = getHRP()
+        if not hrp or (hrp.Position - spot).Magnitude > 20 then
+            teleportOnceToX(th, spot)
+        end
+        walkStepToX(spot, walkOffsets[(attempt % #walkOffsets) + 1], true)
     end
 
     if type(res) ~= "table" then
@@ -864,7 +899,6 @@ local function runPerfectDigSession(th)
     end
     return hitsDone > 0
 end
-
 FarmTab:CreateDropdown({
     Name = "Treasure Map Amount",
     Options = { "1", "10", "25", "Max" },
