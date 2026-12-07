@@ -131,7 +131,7 @@ FarmTab:CreateToggle({
     end,
 })
 
---// Teleports Tab (World 1 + World 2: Auto Teleport Portal + Auto Buy Berurutan + Masuk Pulau)
+--// Teleports Tab (World 1 + World 2: Auto Buy Berurutan + Masuk Pulau)
 TeleportTab:CreateSection("Portals & Teleports (W1 & W2)")
 
 local Players = game:GetService("Players")
@@ -626,7 +626,7 @@ TeleportTab:CreateToggle({
     end,
 })
 
---// Auto Farm Tab -> Treasure Map (Teleport 1x ke X + Jalan 10 Stud Tanpa Lompat + 100% Perfect Dig)
+--// Auto Farm Tab -> Treasure Map (Prioritas di atas Auto Hatch + Teleport 1x + Jalan 10 Stud + 100% Perfect Dig)
 FarmTab:CreateSection("Treasure Map")
 
 local TreasureHuntService = waitPath(RS, "RemoteServices", "TreasureHuntService")
@@ -645,6 +645,7 @@ local okDigCfg, DigConfig = pcall(function()
 end)
 
 local autoTreasureEnabled = false
+local treasureBusy = false
 local selectedMapBatch = "1"
 local activeDigSessionId = nil
 local digEndedFlag = false
@@ -721,7 +722,6 @@ local function walkToPoint(targetPos, stopDist, maxTime)
     end
 end
 
--- Teleport 1x saja ke X (jika jauh), tidak dipanggil ulang saat sudah di dekat X
 local function teleportOnceToX(th, spot)
     local lp = Players.LocalPlayer
     local char = lp and lp.Character
@@ -761,7 +761,6 @@ local function teleportOnceToX(th, spot)
     return true
 end
 
--- Jalan 10 stud keluar dari X lalu jalan balik ke X (tanpa lompat & tanpa teleport)
 local function walkStepToX(spot, offsetVec)
     walkToPoint(spot + (offsetVec or Vector3.new(10, 0, 0)), 2.2, 1.3)
     walkToPoint(spot, 2.0, 1.3)
@@ -778,12 +777,10 @@ local function runPerfectDigSession(th)
 
     local spot = Vector3.new(th.X, th.Y, th.Z)
 
-    -- 1) Teleport 1x ke X
     if not teleportOnceToX(th, spot) then
         return false
     end
 
-    -- 2) Jalan 10 stud keluar lalu jalan balik ke X (tanpa lompat)
     local walkOffsets = {
         Vector3.new(10, 0, 0),
         Vector3.new(0, 0, 10),
@@ -791,7 +788,6 @@ local function runPerfectDigSession(th)
     }
     walkStepToX(spot, walkOffsets[1])
 
-    -- 3) Coba Begin; kalau gagal karena ping/delay, HANYA jalan ulang (tidak teleport ulang)
     local res = nil
     for attempt = 1, 3 do
         if not autoTreasureEnabled then break end
@@ -905,11 +901,12 @@ FarmTab:CreateDropdown({
 
 FarmTab:CreateToggle({
     Name = "Auto Treasure Map (Perfect Dig)",
-    Description = "Teleport 1x ke X, jalan 10 stud tanpa lompat, lalu 100% Perfect Dig",
+    Description = "Prioritas gali Treasure Map dulu (pause Auto Hatch sementara), lalu lanjut Auto Hatch",
     Default = false,
     Callback = function(enabled)
         autoTreasureEnabled = enabled
         if not enabled then
+            treasureBusy = false
             local hrp = getHRP()
             if hrp then hrp.Anchored = false end
             if activeDigSessionId and THCancel then
@@ -929,22 +926,26 @@ FarmTab:CreateToggle({
 
                 if not hasActive then
                     if mapCount <= 0 then
+                        treasureBusy = false
                         if not warnedEmpty then
                             warnedEmpty = true
                             Window:Notify({
                                 Title = "Treasure Map",
-                                Content = "Treasure Map habis. Menunggu map baru...",
+                                Content = "Treasure Map habis. Melanjutkan Auto Hatch & menunggu map baru...",
                                 Style = "Warning",
                             })
                         end
-                        task.wait(3)
+                        task.wait(2)
                     elseif THUseMap then
+                        treasureBusy = true
                         warnedEmpty = false
+                        task.wait(0.4)
                         local amt = pickMapAmount(mapCount)
                         local okU, uRes = pcall(function()
                             return THUseMap:InvokeServer(amt)
                         end)
                         if not okU or (type(uRes) == "table" and (uRes.Ok == false or uRes.Success == false or uRes.Error)) then
+                            treasureBusy = false
                             local msg = type(uRes) == "table" and (uRes.Reason or uRes.Error or uRes.Message)
                             if msg then
                                 Window:Notify({ Title = "Treasure Map", Content = tostring(msg), Style = "Warning" })
@@ -960,17 +961,21 @@ FarmTab:CreateToggle({
                             end
                         end
                     else
+                        treasureBusy = false
                         task.wait(2)
                     end
                 else
+                    treasureBusy = true
                     warnedEmpty = false
                     runPerfectDigSession(th)
-                    task.wait(1.0)
+                    task.wait(0.8)
                 end
             end
+            treasureBusy = false
         end)
     end,
 })
+
 --// Egg Tab (Auto Hatch: katalog egg W1 & W2 otomatis, auto pindah pulau + teleport)
 EggTab:CreateSection("Auto Hatch")
 
@@ -1166,7 +1171,7 @@ local function stopServerHatch()
 end
 
 local function fireHatch(eggName, count)
-    if not autoHatchEnabled then return false, "stopped" end
+    if not autoHatchEnabled or treasureBusy then return false, "stopped" end
     if not EggHatchRequested then return false, "no remote" end
     eggSeq = eggSeq + 1
     lastHatchResult = nil
@@ -1234,7 +1239,7 @@ EggTab:CreateButton({
 
 EggTab:CreateToggle({
     Name = "Auto Hatch",
-    Description = "Auto pindah pulau + teleport ke egg, lalu hatch (Max = jumlah terbesar yang mampu dibayar)",
+    Description = "Auto pindah pulau + teleport ke egg, lalu hatch (otomatis pause saat gali Treasure Map)",
     Default = false,
     Callback = function(enabled)
         autoHatchEnabled = enabled
@@ -1248,6 +1253,11 @@ EggTab:CreateToggle({
             local tight = false
             local warnedMissing = false
             while autoHatchEnabled do
+                if treasureBusy then
+                    stopServerHatch()
+                    task.wait(0.5)
+                    continue
+                end
                 local info = selectedEggLabel and eggByLabel[selectedEggLabel]
                 if not info then
                     task.wait(1)
@@ -1272,7 +1282,7 @@ EggTab:CreateToggle({
                             local coins = getPlayerCoins(info.world)
                             local hatched, tried = false, false
                             for i = lastGoodIdx, #HatchCounts do
-                                if not autoHatchEnabled then break end
+                                if not autoHatchEnabled or treasureBusy then break end
                                 local c = HatchCounts[i]
                                 local affordable = (coins == nil) or (info.price <= 0) or (coins >= info.price * c)
                                 if affordable then
@@ -1449,6 +1459,7 @@ local function updateAdventStatus()
         )
     end
 end
+
 local function checkAndClaimAdvent(includeRestore)
     if not AdventOpen then return end
     local data = getProfileData()
