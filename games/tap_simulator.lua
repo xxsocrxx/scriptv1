@@ -147,7 +147,6 @@ local function waitPath(root, ...)
     return cur
 end
 
--- Client DataController (untuk baca UnlockedIslands, Coins/RiftCoins, dan TreasureHunt 100% akurat)
 local okDC, DataController = pcall(function()
     return require(RS.Controllers.Core.DataController)
 end)
@@ -259,7 +258,6 @@ local worldEntries = { Main = {}, TimeRift = {} }
 local portalByWorldId = {}
 local portalByName = {}
 
--- World 1
 if okICfg and type(IslandConfig) == "table" and type(IslandConfig.Islands) == "table" then
     for key, info in pairs(IslandConfig.Islands) do
         if type(info) == "table" then
@@ -285,7 +283,6 @@ if okICfg and type(IslandConfig) == "table" and type(IslandConfig.Islands) == "t
     end
 end
 
--- World 2 (TimeRift)
 if okRCfg and type(RiftIslandConfig) == "table" and type(RiftIslandConfig.Islands) == "table" then
     for key, info in pairs(RiftIslandConfig.Islands) do
         if type(info) == "table" then
@@ -336,7 +333,6 @@ local unlockedPortals = {}
 local notifiedPortalWait = {}
 local lastPurchaseError = {}
 
--- Fallback posisi gerbang portal (hasil scan W1 & W2)
 local W1PortalFallback = {
     ["Sky Island"]   = { Vector3.new(9.7, -496.0, -1641.7) },
     ["Autumn"]       = { Vector3.new(-30.1, -496.5, -1642.9), Vector3.new(31.4, -52.2, -1807.0) },
@@ -455,7 +451,6 @@ local function firstUnownedUpTo(worldKey, maxIdx)
     return nil
 end
 
---// Masuk / teleport ke pulau (terverifikasi, mendukung W1 & W2)
 local function travelToPortal(entry)
     if not entry then return false end
 
@@ -710,7 +705,16 @@ local function getTreasureState()
     local th = data and data.TreasureHunt
     local owned = data and data.Items and data.Items.Owned
     local maps = (type(owned) == "table" and tonumber(owned.TreasureMap)) or 0
-    return th, maps
+    local active = false
+    if type(th) == "table" then
+        if okTHCfg and type(TreasureHuntConfig) == "table" and type(TreasureHuntConfig.HasMap) == "function" then
+            local okH, v = pcall(TreasureHuntConfig.HasMap, th)
+            active = okH and v == true
+        else
+            active = th.Held == true and th.Island ~= nil and th.Island ~= ""
+        end
+    end
+    return th, maps, active
 end
 
 local function pickMapAmount(ownedCount)
@@ -743,23 +747,39 @@ local function teleportToTreasureSpot(th)
     end
 
     -- Teleport tepat di atas tanda X (dalam DigRadius = 7 stud)
-    if (hrp.Position - spot).Magnitude > 5 then
-        hrp.CFrame = CFrame.new(spot + Vector3.new(0, 3, 0))
-        task.wait(0.5)
+    if (hrp.Position - spot).Magnitude > 4 then
+        hrp.CFrame = CFrame.new(spot + Vector3.new(0, 2.8, 0))
+        task.wait(0.6)
     end
     return true
 end
 
-local function runPerfectDigSession()
+local function runPerfectDigSession(th)
     if not (THBegin and THHit and okTHCfg and type(TreasureHuntConfig) == "table") then
         return false
     end
 
-    digEndedFlag = false
-    local okB, res = pcall(function()
-        return THBegin:InvokeServer()
-    end)
-    if not okB or type(res) ~= "table" then
+    -- Coba Begin (retry 2x kalau server belum sync posisi teleport)
+    local res = nil
+    for attempt = 1, 2 do
+        digEndedFlag = false
+        local okB, r = pcall(function()
+            return THBegin:InvokeServer()
+        end)
+        if okB and type(r) == "table" and not r.Error then
+            res = r
+            break
+        end
+        if attempt == 1 and th then
+            local hrp = getHRP()
+            if hrp and th.X and th.Y and th.Z then
+                hrp.CFrame = CFrame.new(Vector3.new(th.X, th.Y + 2.5, th.Z))
+            end
+            task.wait(0.7)
+        end
+    end
+
+    if type(res) ~= "table" then
         return false
     end
 
@@ -772,9 +792,9 @@ local function runPerfectDigSession()
     activeDigSessionId = sessionId
     local minInterval = (okDigCfg and type(DigConfig) == "table" and tonumber(DigConfig.MinHitInterval)) or 0.16
     local lastHitTime = 0
+    local hitsDone = 0
 
     while autoTreasureEnabled and not digEndedFlag and type(round) == "table" do
-        -- Tunggu sampai masuk waktu ronde & kursor tepat berada di zona PERFECT
         local hitTime = nil
         local waitStart = tick()
         while autoTreasureEnabled and not digEndedFlag and (tick() - waitStart) < 12 do
@@ -812,6 +832,8 @@ local function runPerfectDigSession()
             break
         end
 
+        hitsDone = hitsDone + 1
+
         if hitRes.Ok == false or hitRes.Success == false or hitRes.Done or hitRes.Completed or hitRes.Finished or hitRes.Ended then
             break
         end
@@ -823,14 +845,22 @@ local function runPerfectDigSession()
         round = nextRound
     end
 
-    -- Kalau toggle dimatikan di tengah sesi, batalkan sesi biar tidak nyangkut
     if not autoTreasureEnabled and activeDigSessionId and THCancel then
         local sid = activeDigSessionId
         activeDigSessionId = nil
         pcall(function() THCancel:InvokeServer(sid) end)
     end
     activeDigSessionId = nil
-    return true
+
+    if hitsDone > 0 then
+        local _, leftMaps = getTreasureState()
+        Window:Notify({
+            Title = "Treasure Dug!",
+            Content = "Perfect Dig selesai di " .. tostring(th and th.Island or "Map") .. " (" .. hitsDone .. "x Hit) • Sisa map: " .. tostring(leftMaps),
+            Style = "Success",
+        })
+    end
+    return hitsDone > 0
 end
 
 FarmTab:CreateDropdown({
@@ -862,10 +892,8 @@ FarmTab:CreateToggle({
         task.spawn(function()
             local warnedEmpty = false
             while autoTreasureEnabled do
-                local th, mapCount = getTreasureState()
-                local hasActive = type(th) == "table" and th.Held == true
+                local th, mapCount, hasActive = getTreasureState()
 
-                -- 1) Jika belum ada tanda X aktif, pakai Treasure Map dari inventory
                 if not hasActive then
                     if mapCount <= 0 then
                         if not warnedEmpty then
@@ -883,18 +911,17 @@ FarmTab:CreateToggle({
                         local okU, uRes = pcall(function()
                             return THUseMap:InvokeServer(amt)
                         end)
-                        if not okU or (type(uRes) == "table" and (uRes.Ok == false or uRes.Success == false)) then
+                        if not okU or (type(uRes) == "table" and (uRes.Ok == false or uRes.Success == false or uRes.Error)) then
                             local msg = type(uRes) == "table" and (uRes.Reason or uRes.Error or uRes.Message)
                             if msg then
                                 Window:Notify({ Title = "Treasure Map", Content = tostring(msg), Style = "Warning" })
                             end
                             task.wait(3)
                         else
-                            -- Tunggu replica update Held = true
                             local t = 0
-                            while t < 2 and autoTreasureEnabled do
-                                local curTH = getTreasureState()
-                                if type(curTH) == "table" and curTH.Held == true then break end
+                            while t < 2.5 and autoTreasureEnabled do
+                                local _, _, act = getTreasureState()
+                                if act then break end
                                 task.wait(0.15)
                                 t = t + 0.15
                             end
@@ -904,11 +931,9 @@ FarmTab:CreateToggle({
                     end
                 else
                     warnedEmpty = false
-                    -- 2) Teleport ke tanda X
                     if teleportToTreasureSpot(th) then
-                        -- 3) Mulai sesi dig dengan 100% Perfect Dig
-                        runPerfectDigSession()
-                        task.wait(1.2)
+                        runPerfectDigSession(th)
+                        task.wait(1.5)
                     else
                         task.wait(2)
                     end
