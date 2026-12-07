@@ -303,8 +303,11 @@ local function tryBuyPortal(entry, notifyIfPoor)
         return false
     end
 
-    pcall(function()
-        IslandUnlockRequested:FireServer({ IslandName = entry.id })
+        pcall(function()
+        IslandUnlockRequested:FireServer({
+            Action = "Purchase",
+            Island = entry.id,
+        })
     end)
     return true
 end
