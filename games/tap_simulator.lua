@@ -146,6 +146,22 @@ local function waitPath(root, ...)
     return cur
 end
 
+-- Client DataController (untuk baca UnlockedIslands & Coins/RiftCoins 100% akurat)
+local okDC, DataController = pcall(function()
+    return require(RS.Controllers.Core.DataController)
+end)
+
+local function getProfileData()
+    if not (okDC and type(DataController) == "table" and type(DataController.GetReplica) == "function") then
+        return nil
+    end
+    local ok, rep = pcall(DataController.GetReplica)
+    if ok and type(rep) == "table" and type(rep.Data) == "table" then
+        return rep.Data
+    end
+    return nil
+end
+
 -- World 1 Remotes
 local IslandService = waitPath(RS, "RemoteServices", "IslandService")
 local W1UnlockRequested = IslandService and waitPath(IslandService, "RE", "IslandUnlockRequested")
@@ -200,11 +216,21 @@ local function getCurrentWorld()
 end
 
 local function getPlayerCoins(worldKey)
-    local lp = Players.LocalPlayer
-    if not lp then return nil end
     worldKey = worldKey or getCurrentWorld()
 
-    local ls = lp:FindFirstChild("leaderstats")
+    -- 1) Sumber utama: DataController Replica (100% akurat untuk W1 & W2)
+    local data = getProfileData()
+    local curr = data and data.Currencies
+    if type(curr) == "table" then
+        local key = (worldKey == "TimeRift") and "RiftCoins" or "Coins"
+        if type(curr[key]) == "number" then
+            return curr[key]
+        end
+    end
+
+    -- 2) Fallback: leaderstats
+    local lp = Players.LocalPlayer
+    local ls = lp and lp:FindFirstChild("leaderstats")
     if ls then
         local names = (worldKey == "TimeRift")
             and { "RiftCoins", "Rift Coins" }
@@ -302,8 +328,8 @@ end
 local selectedPortalLabel = portalOptions[1]
 local autoBuySelectedPortal = false
 local autoBuyAllPortals = false
-local autoPortalDelay = 2.5       -- jeda cek ulang / tunggu coin (detik)
-local afterPortalBuyDelay = 3.0   -- jeda setelah berhasil beli 1 portal sebelum lanjut portal berikutnya (detik)
+local autoPortalDelay = 3.0       -- jeda tunggu coin / cek ulang (detik)
+local afterPortalBuyDelay = 4.5   -- jeda nyaman setelah berhasil beli 1 portal sebelum lanjut portal berikutnya (detik)
 local unlockedPortals = {}
 local notifiedPortalWait = {}
 local lastPurchaseError = {}
@@ -404,40 +430,28 @@ local function markOwned(worldKey, entryOrName)
     end
 end
 
--- Cek kepemilikan dari data player (best-effort, tanpa teleport)
-local function scanOwnedFromData(entry)
-    local lp = Players.LocalPlayer
-    if not lp then return false end
-    local function match(s)
-        s = string.lower(tostring(s))
-        return s == string.lower(entry.id) or s == string.lower(entry.portalName)
-    end
-    for k, v in pairs(lp:GetAttributes()) do
-        if match(k) and v == true then return true end
-    end
-    for _, fname in ipairs({ "Islands", "UnlockedIslands", "IslandsUnlocked", "RiftIslands", "Data", "PlayerData" }) do
-        local f = lp:FindFirstChild(fname)
-        if f then
-            local c = f:FindFirstChild(entry.id) or f:FindFirstChild(entry.portalName)
-            if c and (not c:IsA("ValueBase") or c.Value == true or (type(c.Value) == "number" and c.Value > 0)) then
-                return true
-            end
-        end
+-- Cek kepemilikan 100% akurat dari Data.Progression.UnlockedIslands (tanpa teleport!)
+local function isIslandOwned(entry)
+    if not entry then return false end
+    if unlockedPortals[entry.key] then return true end
+
+    local data = getProfileData()
+    local prog = data and data.Progression
+    local unlocked = prog and prog.UnlockedIslands
+    if type(unlocked) == "table" and (unlocked[entry.id] == true or unlocked[entry.portalName] == true) then
+        markOwned(entry.world, entry)
+        return true
     end
     return false
 end
 
--- Portal pertama (urut Order) yang belum dibeli di world tertentu, sampai batas index
+-- Portal PERTAMA (urut Order) yang belum dibeli di world tertentu (tidak lompat)
 local function firstUnownedUpTo(worldKey, maxIdx)
     local list = worldEntries[worldKey] or {}
     for i = 1, math.min(maxIdx or #list, #list) do
         local e = list[i]
-        if not unlockedPortals[e.key] then
-            if scanOwnedFromData(e) then
-                markOwned(worldKey, e)
-            else
-                return e
-            end
+        if not isIslandOwned(e) then
+            return e
         end
     end
     return nil
@@ -498,7 +512,7 @@ local function bindUnlockResult(remote, worldKey)
             })
             local entry = portalByWorldId[pKey]
             if entry then
-                task.delay(0.4, function() travelToPortal(entry) end)
+                task.delay(0.6, function() travelToPortal(entry) end)
             end
         elseif res.Success == false then
             if res.Unlocked == true then
@@ -519,10 +533,10 @@ end
 bindUnlockResult(W1UnlockResult, "Main")
 bindUnlockResult(W2UnlockResult, "TimeRift")
 
---// Beli portal (tanpa teleport dulu; teleport ke gerbang jika error jarak: far/near/close/range)
+--// Beli portal (hanya teleport jika BELUM dimiliki & coin CUKUP)
 local function tryBuyPortal(entry, notifyIfPoor)
     if not entry then return false end
-    if unlockedPortals[entry.key] then return true end
+    if isIslandOwned(entry) then return false end -- sudah dimiliki: skip tanpa teleport!
 
     local unlockRE = (entry.world == "TimeRift") and W2UnlockRequested or W1UnlockRequested
     if not unlockRE then return false end
@@ -542,13 +556,14 @@ local function tryBuyPortal(entry, notifyIfPoor)
 
     if not getHRP() then return false end
 
-    local candidates = { false }
-    for _, p in ipairs(getPortalPositions(entry)) do table.insert(candidates, p) end
+    -- Karena pulau ini dipastikan belum dibeli & coin sudah cukup, langsung dekati gerbang portal & beli
+    local positions = getPortalPositions(entry)
+    if #positions == 0 then positions = { false } end
 
-    for _, pos in ipairs(candidates) do
+    for _, pos in ipairs(positions) do
         local tries = pos and 3 or 1
         for attempt = 1, tries do
-            if unlockedPortals[entry.key] then return true end
+            if isIslandOwned(entry) then return true end
             local hrp = getHRP()
             if not hrp then return false end
 
@@ -556,7 +571,7 @@ local function tryBuyPortal(entry, notifyIfPoor)
                 local dest = pos + Vector3.new(0, ({ 4, 2, 0 })[attempt], 0)
                 if (hrp.Position - dest).Magnitude > 6 then
                     hrp.CFrame = CFrame.new(dest)
-                    task.wait(0.45)
+                    task.wait(0.6)
                 end
             end
 
@@ -566,12 +581,12 @@ local function tryBuyPortal(entry, notifyIfPoor)
             end)
 
             local t = 0
-            while t < 1.2 and not unlockedPortals[entry.key] and not lastPurchaseError[entry.key] do
+            while t < 1.5 and not isIslandOwned(entry) and not lastPurchaseError[entry.key] do
                 task.wait(0.1)
                 t = t + 0.1
             end
 
-            if unlockedPortals[entry.key] then return true end
+            if isIslandOwned(entry) then return true end
 
             local err = lastPurchaseError[entry.key]
             if err and not isDistanceError(err) then
@@ -580,7 +595,7 @@ local function tryBuyPortal(entry, notifyIfPoor)
         end
     end
 
-    return unlockedPortals[entry.key] == true
+    return isIslandOwned(entry)
 end
 
 --// UI Teleports
@@ -616,7 +631,7 @@ TeleportTab:CreateButton({
 
 TeleportTab:CreateToggle({
     Name = "Auto Buy Selected Portal",
-    Description = "Beli berurutan sampai portal terpilih (yang sudah dibeli di-skip tanpa teleport)",
+    Description = "Beli berurutan sampai portal terpilih (skip otomatis portal yang sudah dimiliki)",
     Default = false,
     Callback = function(enabled)
         autoBuySelectedPortal = enabled
@@ -639,7 +654,7 @@ TeleportTab:CreateToggle({
 
 TeleportTab:CreateToggle({
     Name = "Auto Buy All / Best Portal",
-    Description = "Otomatis beli semua pulau di World tempatmu berada (W1 atau W2) berurutan",
+    Description = "Beli semua pulau yang belum terbuka di World ini secara berurutan (anti-lag)",
     Default = false,
     Callback = function(enabled)
         autoBuyAllPortals = enabled
