@@ -1386,43 +1386,14 @@ local function isAdventResultOk(res)
     return false
 end
 
-local function setLabelText(lbl, text)
-    if not lbl then return end
-    if typeof(lbl) == "Instance" then
-        local tl = lbl:IsA("TextLabel") and lbl or lbl:FindFirstChildWhichIsA("TextLabel", true)
-        if tl then tl.Text = text end
-        return
-    end
-    if type(lbl) == "table" then
-        for _, v in pairs(lbl) do
-            if typeof(v) == "Instance" then
-                local tl = v:IsA("TextLabel") and v or v:FindFirstChildWhichIsA("TextLabel", true)
-                if tl then
-                    tl.Text = text
-                    return
-                end
-            end
-        end
-        for k, v in pairs(lbl) do
-            if type(v) == "function" then
-                local low = string.lower(tostring(k))
-                if low:find("set") or low:find("text") or low:find("update") or low:find("edit") or low:find("change") then
-                    pcall(v, lbl, text)
-                    pcall(v, text)
-                    return
-                end
-            end
-        end
-    end
-end
+local adventStatusCard = nil
 
-local adventStatusLabel = nil
-
-local function updateAdventStatusLabel()
+local function updateAdventStatus()
+    if not adventStatusCard then return end
     local data = getProfileData()
     local adv = data and data.AdventCalendar
     if type(adv) ~= "table" then
-        setLabelText(adventStatusLabel, "Status Restore: Data Advent belum termuat...")
+        adventStatusCard:Set("Restore Missed Days", "Data Advent belum termuat...")
         return
     end
 
@@ -1431,33 +1402,40 @@ local function updateAdventStatusLabel()
     local today = math.clamp(getAdventToday(now), 0, maxDays)
     local openedMask = tonumber(adv.Opened) or 0
 
-    local nextMissed = nil
-    local missedTotal = 0
+    local missedList = {}
     for day = 1, today - 1 do
         if not isAdventDayOpened(openedMask, day) then
-            missedTotal = missedTotal + 1
-            if not nextMissed then
-                nextMissed = day
-            end
+            table.insert(missedList, day)
         end
     end
 
-    if not nextMissed then
-        setLabelText(adventStatusLabel, "Status Restore: Semua missed days sudah di-claim!")
+    if #missedList == 0 then
+        adventStatusCard:Set("Restore Missed Days", "Semua missed days sudah di-claim! (Today: Day " .. tostring(today) .. ")")
         return
     end
 
+    local nextMissed = missedList[1]
     local prog, goal = getThawProgress(data, adv)
     local need = math.max(0, goal - prog)
+
+    local dayListStr = {}
+    for _, d in ipairs(missedList) do table.insert(dayListStr, "Day " .. tostring(d)) end
+
     if need <= 0 then
-        setLabelText(
-            adventStatusLabel,
-            string.format("Day %d SIAP restore! (%d/%d Egg) • Sisa %d hari terlewat", nextMissed, prog, goal, missedTotal)
+        adventStatusCard:Set(
+            "Restore Missed Days • Day " .. tostring(nextMissed) .. " SIAP!",
+            string.format(
+                "Syarat terpenuhi: Hatch %d/%d Egg\nBelum di-claim (%d hari): %s",
+                prog, goal, #missedList, table.concat(dayListStr, ", ")
+            )
         )
     else
-        setLabelText(
-            adventStatusLabel,
-            string.format("Day %d belum di-claim (sisa %d hari) • Syarat: Hatch %d/%d Egg (kurang %d)", nextMissed, missedTotal, prog, goal, need)
+        adventStatusCard:Set(
+            "Restore Missed Days • Target: Day " .. tostring(nextMissed),
+            string.format(
+                "Syarat: Hatch %d/%d Egg (kurang %d egg lagi)\nBelum di-claim (%d hari): %s",
+                prog, goal, need, #missedList, table.concat(dayListStr, ", ")
+            )
         )
     end
 end
@@ -1522,7 +1500,7 @@ local function checkAndClaimAdvent(includeRestore)
         end
     end
 
-    updateAdventStatusLabel()
+    updateAdventStatus()
 end
 
 EventTab:CreateToggle({
@@ -1565,23 +1543,16 @@ EventTab:CreateToggle({
     end,
 })
 
-adventStatusLabel = EventTab:CreateLabel({
-    Text = "Status Restore: Memuat...",
-    Style = "Default",
+adventStatusCard = EventTab:CreateParagraph({
+    Title = "Restore Missed Days",
+    Content = "Memuat status...",
 })
 
 -- Update status live tiap 2 detik (hanya baca Replica lokal, 0 remote)
 task.spawn(function()
     while true do
-        pcall(updateAdventStatusLabel)
-        task.wait(2)
-    end
-end)
-
--- Update status live tiap 2 detik (hanya baca Replica lokal, 0 remote)
-task.spawn(function()
-    while true do
-        pcall(updateAdventStatusLabel)
+        local ok, err = pcall(updateAdventStatus)
+        if not ok then warn("[AdventStatus] " .. tostring(err)) end
         task.wait(2)
     end
 end)
