@@ -1386,23 +1386,53 @@ local function isAdventResultOk(res)
     return false
 end
 
+local adventGuiLabel = nil
+
 local function setLabelText(lbl, text)
-    if not lbl then return end
+    if adventGuiLabel and adventGuiLabel.Parent then
+        adventGuiLabel.Text = text
+        return
+    end
+
+    local roots = {}
+    pcall(function() if gethui then table.insert(roots, gethui()) end end)
+    pcall(function() table.insert(roots, game:GetService("CoreGui")) end)
+    local pg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then table.insert(roots, pg) end
+
+    for _, root in ipairs(roots) do
+        local ok, list = pcall(function() return root:GetDescendants() end)
+        if ok and list then
+            for _, d in ipairs(list) do
+                if d:IsA("TextLabel") and d.Text == "Status Restore: Memuat..." then
+                    adventGuiLabel = d
+                    d.Text = text
+                    return
+                end
+            end
+        end
+    end
+
     if type(lbl) == "table" then
         for _, m in ipairs({ "Set", "SetText", "Update", "UpdateText" }) do
             if type(lbl[m]) == "function" then
+                pcall(lbl[m], text)
                 pcall(lbl[m], lbl, text)
                 return
             end
         end
+    elseif typeof(lbl) == "Instance" then
+        local tl = lbl:IsA("TextLabel") and lbl or lbl:FindFirstChildWhichIsA("TextLabel", true)
+        if tl then
+            adventGuiLabel = tl
+            tl.Text = text
+        end
     end
-    pcall(function() lbl.Text = text end)
 end
 
 local adventStatusLabel = nil
 
 local function updateAdventStatusLabel()
-    if not adventStatusLabel then return end
     local data = getProfileData()
     local adv = data and data.AdventCalendar
     if type(adv) ~= "table" then
@@ -1415,7 +1445,6 @@ local function updateAdventStatusLabel()
     local today = math.clamp(getAdventToday(now), 0, maxDays)
     local openedMask = tonumber(adv.Opened) or 0
 
-    -- Cari hari terlewat pertama yang belum di-claim (1 .. today - 1)
     local nextMissed = nil
     local missedTotal = 0
     for day = 1, today - 1 do
@@ -1460,7 +1489,6 @@ local function checkAndClaimAdvent(includeRestore)
 
     local openedMask = tonumber(adv.Opened) or 0
 
-    -- 1) Claim hari ini (plus cek hari sebelumnya jika masih masuk GraceSeconds 12 jam)
     for _, day in ipairs({ today, today - 1 }) do
         if day >= 1 and not isAdventDayOpened(openedMask, day) then
             local ok, res = pcall(function()
@@ -1477,7 +1505,6 @@ local function checkAndClaimAdvent(includeRestore)
         end
     end
 
-    -- 2) Restore hari yang terlewat (hanya panggil server jika progress >= 50/50 Egg)
     if includeRestore and AdventRestore then
         data = getProfileData()
         adv = data and data.AdventCalendar
@@ -1487,7 +1514,7 @@ local function checkAndClaimAdvent(includeRestore)
             if not isAdventDayOpened(openedMask, day) then
                 local prog, goal = getThawProgress(data, adv)
                 if prog < goal then
-                    break -- syarat hatch 50 egg belum cukup
+                    break
                 end
                 local ok, res = pcall(function()
                     return AdventRestore:InvokeServer(day)
@@ -1499,7 +1526,6 @@ local function checkAndClaimAdvent(includeRestore)
                         Style = "Success",
                     })
                     task.wait(0.5)
-                    -- Refresh data untuk cek hari berikutnya
                     data = getProfileData()
                     adv = data and data.AdventCalendar
                     openedMask = (type(adv) == "table" and tonumber(adv.Opened)) or openedMask
