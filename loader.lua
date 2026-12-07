@@ -1,19 +1,36 @@
 --[[
-    Obsidian Hub — Main Game Loader
+    Obsidian Hub — Main Game Loader (Zero-Delay GitHub Commit Resolver)
     VALID -> Load UI + Script Game | TIDAK VALID -> Kick
 ]]
 
 local Players = game:GetService("Players")
 
-local BASE_URL = "https://raw.githubusercontent.com/xxsocrxx/scriptv1/refs/heads/main/"
+local REPO = "xxsocrxx/scriptv1"
+local BRANCH = "main"
 local UI_PATH = "ui.lua"
 
 local SupportedGames = {
     [10629695169] = {
-        Name = "Tap Simulator Reborn", -- boleh kamu ganti sesuai nama gamenya
+        Name = "Tap Simulator",
         Script = "games/tap_simulator.lua",
     },
 }
+
+-- Ambil commit SHA terbaru biar 0 detik delay (fallback ke branch jika API limit)
+local function getBaseUrl()
+    local ok, res = pcall(function()
+        return game:HttpGet("https://api.github.com/repos/" .. REPO .. "/commits/" .. BRANCH)
+    end)
+    if ok and type(res) == "string" then
+        local sha = string.match(res, '"sha"%s*:%s*"([a-f0-9]+)"')
+        if sha then
+            return "https://raw.githubusercontent.com/" .. REPO .. "/" .. sha .. "/"
+        end
+    end
+    return "https://raw.githubusercontent.com/" .. REPO .. "/refs/heads/" .. BRANCH .. "/"
+end
+
+local BASE_URL = getBaseUrl()
 
 local function kickPlayer(reason)
     local lp = Players.LocalPlayer
@@ -25,7 +42,7 @@ local function kickPlayer(reason)
 end
 
 local function fetchAndCompile(relativePath)
-    local url = BASE_URL .. relativePath .. "?t=" .. tostring(tick())
+    local url = BASE_URL .. relativePath
     local okHttp, raw = pcall(function()
         return game:HttpGet(url)
     end)
