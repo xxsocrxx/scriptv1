@@ -207,6 +207,37 @@ function ObsidianUI:CreateWindow(config)
     addCorner(mainFrame, 12)
     addStroke(mainFrame, Theme.Border, 0.35, 1)
 
+        --// Responsive Scaling (Otomatis menyesuaikan layar PC, Tablet, dan HP)
+    local uiScale = create("UIScale", {
+        Name = "ResponsiveScale",
+        Scale = 1,
+        Parent = mainFrame,
+    })
+
+    local baseW = math.max(windowSize.X.Offset, 400)
+    local baseH = math.max(windowSize.Y.Offset, 280)
+
+    local function updateResponsiveScale()
+        local cam = workspace.CurrentCamera
+        if not cam then return end
+        local vp = cam.ViewportSize
+        if vp.X <= 0 or vp.Y <= 0 then return end
+
+        local isMobile = (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled) or (vp.Y < 500)
+        local maxW = vp.X * (isMobile and 0.85 or 0.90)
+        local maxH = vp.Y * (isMobile and 0.78 or 0.85)
+        local maxAllowed = isMobile and 0.84 or 1
+
+        local scale = math.min(maxAllowed, maxW / baseW, maxH / baseH)
+        uiScale.Scale = math.clamp(scale, 0.55, 1)
+    end
+
+    updateResponsiveScale()
+    local cam = workspace.CurrentCamera
+    if cam then
+        table.insert(connections, cam:GetPropertyChangedSignal("ViewportSize"):Connect(updateResponsiveScale))
+    end
+
     local savedMainPos = UDim2.fromScale(0.5, 0.5)
 
     -- Subtle Top Accent Gradient Hairline
