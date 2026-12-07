@@ -241,63 +241,49 @@ local function getHRP()
     return char and char:FindFirstChild("HumanoidRootPart")
 end
 
--- Kandidat posisi dekat portal (urut dari yang paling mungkin)
+-- Posisi portal hasil scan (fallback kalau part tidak ketemu di Workspace)
+local PortalFallback = {
+    ["Sky Island"]   = { Vector3.new(9.7, -496.0, -1641.7) },
+    ["Autumn"]       = { Vector3.new(-30.1, -496.5, -1642.9), Vector3.new(31.4, -52.2, -1807.0) },
+    ["Mushroom"]     = { Vector3.new(-70.1, -495.8, -1642.9), Vector3.new(-23.8, 879.7, -1686.1) },
+    ["Desert"]       = { Vector3.new(-110.1, -496.5, -1643.5) },
+    ["Crystal Cave"] = { Vector3.new(16.0, -462.4, -1592.2) },
+    ["Volcano"]      = { Vector3.new(-71.9, -464.0, -1591.1) },
+    ["Shadow Realm"] = { Vector3.new(-28.0, -464.0, -1592.1) },
+    ["Heaven"]       = { Vector3.new(-115.8, -464.0, -1591.1) },
+}
+
+local function pivotOf(inst)
+    if not inst then return nil end
+    local ok, pos = pcall(function()
+        return inst:IsA("Model") and inst:GetPivot().Position or inst.Position
+    end)
+    return ok and typeof(pos) == "Vector3" and pos or nil
+end
+
+-- Kandidat posisi dekat gerbang portal (urut dari yang paling mungkin)
 local function getPortalPositions(entry)
     local list = {}
 
-    local cached = portalPosCache[entry.id]
-    if not (cached and cached.Parent) then
-        cached = nil
-        for _, nm in ipairs({ entry.portalName, entry.id }) do
-            for _, d in ipairs(workspace:GetDescendants()) do
-                if d.Name == nm and (d:IsA("BasePart") or d:IsA("Model")) then
-                    cached = d
-                    break
-                end
-            end
-            if cached then break end
-        end
-        portalPosCache[entry.id] = cached
-    end
-    if cached then
-        local ok, pos = pcall(function()
-            return cached:IsA("Model") and cached:GetPivot().Position or cached.Position
-        end)
-        if ok and typeof(pos) == "Vector3" then
-            table.insert(list, pos)
-        end
-    end
+    -- 1) Portal utama: Workspace.Portals.Portals.<PortalName>
+    local portalsRoot = workspace:FindFirstChild("Portals")
+    local portalsFolder = portalsRoot and portalsRoot:FindFirstChild("Portals")
+    local p1 = pivotOf(portalsFolder and portalsFolder:FindFirstChild(entry.portalName))
+    if p1 then table.insert(list, p1) end
 
-    if okLandings and type(IslandLandings) == "table" then
-        local landing = IslandLandings[entry.id]
-        if type(landing) == "table" then
-            if typeof(landing.From) == "Vector3" then table.insert(list, landing.From) end
-            if typeof(landing.Position) == "Vector3" then table.insert(list, landing.Position) end
+    -- 2) Gerbang di pulau sebelumnya: Workspace.NextPortals.<PortalName>
+    local nextRoot = workspace:FindFirstChild("NextPortals")
+    local p2 = pivotOf(nextRoot and nextRoot:FindFirstChild(entry.portalName))
+    if p2 then table.insert(list, p2) end
+
+    -- 3) Fallback koordinat hasil scan
+    if #list == 0 and PortalFallback[entry.id] then
+        for _, v in ipairs(PortalFallback[entry.id]) do
+            table.insert(list, v)
         end
     end
 
     return list
-end
-
-local function travelToPortal(entry)
-    if not entry then return false end
-    local ok, res = pcall(function()
-        return IslandTravel:InvokeServer(entry.id)
-    end)
-    if ok and (res == true or (type(res) == "table" and res.Success ~= false)) then
-        return true
-    end
-    -- Fallback ke IslandLandings
-    if okLandings and type(IslandLandings) == "table" then
-        local landing = IslandLandings[entry.id]
-        local pos = type(landing) == "table" and landing.Position
-        local hrp = getHRP()
-        if hrp and typeof(pos) == "Vector3" then
-            hrp.CFrame = CFrame.new(pos + Vector3.new(0, 4, 0))
-            return true
-        end
-    end
-    return false
 end
 
 -- Dengarkan hasil unlock dari server
