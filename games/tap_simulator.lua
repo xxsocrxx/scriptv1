@@ -811,7 +811,7 @@ local function runPerfectDigSession(th)
     end
 
     local spot = Vector3.new(th.X, th.Y, th.Z)
-    teleportDirectToX(th, spot, false)
+    teleportDirectToX(th, spot, true)
 
     local res = nil
     for attempt = 1, 3 do
