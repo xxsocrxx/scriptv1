@@ -626,7 +626,7 @@ TeleportTab:CreateToggle({
     end,
 })
 
---// Auto Farm Tab -> Treasure Map (Teleport 1x ke X + Jalan Sync + 100% Perfect Dig)
+--// Auto Farm Tab -> Treasure Map (Teleport 1x ke X + Jalan 10 Stud Tanpa Lompat + 100% Perfect Dig)
 FarmTab:CreateSection("Treasure Map")
 
 local TreasureHuntService = waitPath(RS, "RemoteServices", "TreasureHuntService")
@@ -710,7 +710,7 @@ local function walkToPoint(targetPos, stopDist, maxTime)
     end
     hum:MoveTo(targetPos)
     local t = 0
-    while t < (maxTime or 1.2) and autoTreasureEnabled do
+    while t < (maxTime or 1.3) and autoTreasureEnabled do
         local hrp = getHRP()
         if not hrp then break end
         local d = Vector3.new(hrp.Position.X - targetPos.X, 0, hrp.Position.Z - targetPos.Z).Magnitude
@@ -761,16 +761,10 @@ local function teleportOnceToX(th, spot)
     return true
 end
 
--- Jalan beberapa stud keluar dari X lalu jalan balik ke X (tanpa teleport, anti-lag)
-local function walkStepToX(spot, offsetVec, doJump)
-    local lp = Players.LocalPlayer
-    local char = lp and lp.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if hum and doJump then
-        hum.Jump = true
-    end
-    walkToPoint(spot + (offsetVec or Vector3.new(5, 0, 0)), 2.2, 0.9)
-    walkToPoint(spot, 2.0, 1.0)
+-- Jalan 10 stud keluar dari X lalu jalan balik ke X (tanpa lompat & tanpa teleport)
+local function walkStepToX(spot, offsetVec)
+    walkToPoint(spot + (offsetVec or Vector3.new(10, 0, 0)), 2.2, 1.3)
+    walkToPoint(spot, 2.0, 1.3)
     task.wait(0.15)
 end
 
@@ -789,13 +783,13 @@ local function runPerfectDigSession(th)
         return false
     end
 
-    -- 2) Jalan keluar sedikit lalu jalan balik ke X
+    -- 2) Jalan 10 stud keluar lalu jalan balik ke X (tanpa lompat)
     local walkOffsets = {
-        Vector3.new(5, 0, 0),
-        Vector3.new(0, 0, 5),
-        Vector3.new(-5, 0, 0),
+        Vector3.new(10, 0, 0),
+        Vector3.new(0, 0, 10),
+        Vector3.new(-10, 0, 0),
     }
-    walkStepToX(spot, walkOffsets[1], true)
+    walkStepToX(spot, walkOffsets[1])
 
     -- 3) Coba Begin; kalau gagal karena ping/delay, HANYA jalan ulang (tidak teleport ulang)
     local res = nil
@@ -813,7 +807,7 @@ local function runPerfectDigSession(th)
         if not hrp or (hrp.Position - spot).Magnitude > 20 then
             teleportOnceToX(th, spot)
         end
-        walkStepToX(spot, walkOffsets[(attempt % #walkOffsets) + 1], true)
+        walkStepToX(spot, walkOffsets[(attempt % #walkOffsets) + 1])
     end
 
     if type(res) ~= "table" then
@@ -899,6 +893,7 @@ local function runPerfectDigSession(th)
     end
     return hitsDone > 0
 end
+
 FarmTab:CreateDropdown({
     Name = "Treasure Map Amount",
     Options = { "1", "10", "25", "Max" },
@@ -910,7 +905,7 @@ FarmTab:CreateDropdown({
 
 FarmTab:CreateToggle({
     Name = "Auto Treasure Map (Perfect Dig)",
-    Description = "Teleport ke tanda X (auto sync) & 100% Perfect Dig",
+    Description = "Teleport 1x ke X, jalan 10 stud tanpa lompat, lalu 100% Perfect Dig",
     Default = false,
     Callback = function(enabled)
         autoTreasureEnabled = enabled
@@ -976,7 +971,6 @@ FarmTab:CreateToggle({
         end)
     end,
 })
-
 --// Egg Tab (Auto Hatch: katalog egg W1 & W2 otomatis, auto pindah pulau + teleport)
 EggTab:CreateSection("Auto Hatch")
 
