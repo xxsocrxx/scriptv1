@@ -451,35 +451,37 @@ local function firstUnownedUpTo(worldKey, maxIdx)
     return nil
 end
 
+local okICtrl, IslandController = pcall(function()
+    return require(RS.Controllers.Game.IslandController)
+end)
+local lastTravelInvoke = 0
+
 local function travelToPortal(entry, eggName)
     if not entry then return false end
 
-    local travelRF = (entry.world == "TimeRift") and W2Travel or W1Travel
     local target = entry.landingPos
+    local isRift = (entry.world == "TimeRift")
 
-    local function arrived()
-        local hrp = getHRP()
-        return hrp and target and (hrp.Position - target).Magnitude < 250
-    end
+    -- 1) Teleport resmi game (spawn persis di depan portal hijau "Spawn")
+    local canUseOfficial = okICtrl
+        and type(IslandController) == "table"
+        and type(IslandController.TravelFromMenu) == "function"
+        and (entry.world == getCurrentWorld())
+        and isIslandOwned(entry)
+        and (tick() - lastTravelInvoke >= 3.0)
 
-    if travelRF then
-        local payload = {
-            Island = entry.id,
-            Source = "Menu",
-        }
-        if eggName then
-            payload.Egg = eggName
-        end
-        local ok, res = pcall(function()
-            return travelRF:InvokeServer(payload)
+    if canUseOfficial then
+        lastTravelInvoke = tick()
+        local ok, started = pcall(function()
+            return IslandController:TravelFromMenu(entry.id, nil, eggName, isRift)
         end)
-        task.wait(0.6)
-        if arrived() then return true end
-        if ok and not target and (res == true or (type(res) == "table" and res.Success == true)) then
+        if ok and started == true then
+            task.wait(1.0)
             return true
         end
     end
 
+    -- 2) Fallback langsung (jika cooldown, lintas World, atau pulau belum terbuka)
     local hrp = getHRP()
     if hrp and target then
         hrp.CFrame = CFrame.new(target + Vector3.new(0, 4, 0))
@@ -604,7 +606,7 @@ TeleportTab:CreateDropdown({
 
 TeleportTab:CreateButton({
     Name = "Teleport to Selected Portal",
-    Description = "Teleport ke pulau W1 / W2 yang dipilih (terverifikasi + fallback)",
+    Description = "Teleport resmi ke pulau W1 / W2 yang dipilih",
     Callback = function()
         local entry = portalLabelToEntry[selectedPortalLabel]
         if not entry then
@@ -753,7 +755,6 @@ local function teleportDirectToX(th, spot, doJump)
     local hrp = getHRP()
     if not (char and hrp and typeof(spot) == "Vector3") then return false end
 
-    -- Stream area sekitar X jika lantai belum ada
     if not hasGroundAt(spot) then
         pcall(function()
             if lp and lp.RequestStreamAroundAsync then
@@ -777,7 +778,6 @@ local function teleportDirectToX(th, spot, doJump)
         end
     end
 
-    -- Teleport 5 stud di samping X, lalu biarkan Humanoid jalan masuk ke titik X (~0.3 detik)
     hrp.Anchored = false
     local startPos = spot + Vector3.new(5, 3, 0)
     char:PivotTo(CFrame.new(startPos))
@@ -806,7 +806,6 @@ end
 
 local function runPerfectDigSession(th)
     if not (THBegin and THHit and okTHCfg and type(TreasureHuntConfig) == "table") then
-        warn("[TreasureDebug] Remote/Config tidak lengkap")
         return false
     end
     if type(th) ~= "table" or type(th.X) ~= "number" or type(th.Y) ~= "number" or type(th.Z) ~= "number" then
@@ -827,10 +826,6 @@ local function runPerfectDigSession(th)
             res = r
             break
         end
-        local hrp = getHRP()
-        warn(("[TreasureDebug] Begin #%d gagal: %s | Dist=%.1f | Ground=%s"):format(
-            attempt, fmtTbl(r), hrp and (hrp.Position - spot).Magnitude or -1, tostring(hasGroundAt(spot))
-        ))
         teleportDirectToX(th, spot, true)
         task.wait(0.4)
     end
@@ -842,7 +837,6 @@ local function runPerfectDigSession(th)
     local sessionId = res.Id or res.SessionId or (type(res.Session) == "table" and (res.Session.Id or res.Session.SessionId))
     local round = res.Round or (type(res.Session) == "table" and res.Session.Round)
     if not (sessionId and type(round) == "table") then
-        warn("[TreasureDebug] Format Begin tidak dikenali: " .. fmtTbl(res))
         return false
     end
 
@@ -886,7 +880,6 @@ local function runPerfectDigSession(th)
         end)
 
         if not okH or type(hitRes) ~= "table" then
-            warn("[TreasureDebug] Hit error: " .. tostring(hitRes))
             break
         end
 
@@ -998,6 +991,7 @@ FarmTab:CreateToggle({
         end)
     end,
 })
+
 --// Egg Tab (Auto Hatch: katalog egg W1 & W2 otomatis, auto pindah pulau + teleport)
 EggTab:CreateSection("Auto Hatch")
 
@@ -1129,7 +1123,7 @@ local function goToEggArea(info)
     if info.island then
         local lp = info.island.landingPos
         if not (typeof(lp) == "Vector3" and (hrp.Position - lp).Magnitude < 600) then
-            travelToPortal(info.island)
+            travelToPortal(info.island, info.key)
         end
     else
         local hub = (info.world == "TimeRift") and BaseHubW2 or BaseHubW1
