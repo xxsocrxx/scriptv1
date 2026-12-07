@@ -139,19 +139,22 @@ EggTab:CreateSection("Auto Hatch")
 --// Teleports Tab (IslandConfig + Travel + Auto Buy Selected / All Portal)
 TeleportTab:CreateSection("Portals & Teleports")
 
-local IslandService = game:GetService("ReplicatedStorage").RemoteServices.IslandService
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+
+local IslandService = RS.RemoteServices.IslandService
 local IslandUnlockRequested = IslandService.RE.IslandUnlockRequested
 local IslandUnlockResult = IslandService.RE:FindFirstChild("IslandUnlockResult")
 local IslandTravel = IslandService.RF.Travel
 
 local okICfg, IslandConfig = pcall(function()
-    return require(game:GetService("ReplicatedStorage").Shared.Progression.IslandConfig)
+    return require(RS.Shared.Progression.IslandConfig)
 end)
 local okLandings, IslandLandings = pcall(function()
-    return require(game:GetService("ReplicatedStorage").Shared.Progression.IslandLandings)
+    return require(RS.Shared.Progression.IslandLandings)
 end)
 local okWCfg, WorldConfig = pcall(function()
-    return require(game:GetService("ReplicatedStorage").Shared.Progression.WorldConfig)
+    return require(RS.Shared.Progression.WorldConfig)
 end)
 
 local function formatHugeNumber(n)
@@ -169,7 +172,7 @@ local function formatHugeNumber(n)
 end
 
 local function getPlayerCoins()
-    local lp = game:GetService("Players").LocalPlayer
+    local lp = Players.LocalPlayer
     if not lp then return nil end
 
     if okWCfg and type(WorldConfig) == "table" and type(WorldConfig.GetCoins) == "function" then
@@ -230,21 +233,65 @@ local autoBuyAllPortals = false
 local autoPortalDelay = 1.5
 local unlockedPortals = {}
 local notifiedPortalWait = {}
+local portalPosCache = {}
+local lastPurchaseError = {}
+
+local function getHRP()
+    local char = Players.LocalPlayer.Character
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+-- Kandidat posisi dekat portal (urut dari yang paling mungkin)
+local function getPortalPositions(entry)
+    local list = {}
+
+    local cached = portalPosCache[entry.id]
+    if not (cached and cached.Parent) then
+        cached = nil
+        for _, nm in ipairs({ entry.portalName, entry.id }) do
+            for _, d in ipairs(workspace:GetDescendants()) do
+                if d.Name == nm and (d:IsA("BasePart") or d:IsA("Model")) then
+                    cached = d
+                    break
+                end
+            end
+            if cached then break end
+        end
+        portalPosCache[entry.id] = cached
+    end
+    if cached then
+        local ok, pos = pcall(function()
+            return cached:IsA("Model") and cached:GetPivot().Position or cached.Position
+        end)
+        if ok and typeof(pos) == "Vector3" then
+            table.insert(list, pos)
+        end
+    end
+
+    if okLandings and type(IslandLandings) == "table" then
+        local landing = IslandLandings[entry.id]
+        if type(landing) == "table" then
+            if typeof(landing.From) == "Vector3" then table.insert(list, landing.From) end
+            if typeof(landing.Position) == "Vector3" then table.insert(list, landing.Position) end
+        end
+    end
+
+    return list
+end
 
 local function travelToPortal(entry)
-    if not entry then return end
+    if not entry then return false end
     local ok, res = pcall(function()
         return IslandTravel:InvokeServer(entry.id)
     end)
     if ok and (res == true or (type(res) == "table" and res.Success ~= false)) then
         return true
     end
-    -- Fallback ke IslandLandings jika RF.Travel gagal/butuh CFrame
+    -- Fallback ke IslandLandings
     if okLandings and type(IslandLandings) == "table" then
         local landing = IslandLandings[entry.id]
         local pos = type(landing) == "table" and landing.Position
-        local char = game:GetService("Players").LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hrp = getHRP()
         if hrp and typeof(pos) == "Vector3" then
             hrp.CFrame = CFrame.new(pos + Vector3.new(0, 4, 0))
             return true
@@ -261,6 +308,7 @@ if IslandUnlockResult then
         if res.Success == true and name then
             unlockedPortals[name] = true
             notifiedPortalWait[name] = nil
+            lastPurchaseError[name] = nil
             Window:Notify({
                 Title = "Portal Unlocked",
                 Content = "Berhasil membuka pulau: " .. tostring(name),
@@ -276,9 +324,10 @@ if IslandUnlockResult then
                 end
             end
         elseif res.Success == false and name then
-            local err = tostring(res.Error or res.Reason or "")
+            local err = tostring(res.Error or res.Reason or res.Message or "")
+            lastPurchaseError[name] = err ~= "" and err or "unknown"
             local low = string.lower(err)
-            if string.find(low, "already") or string.find(low, "owned") or string.find(low, "unlock") then
+            if string.find(low, "already") or string.find(low, "owned") then
                 unlockedPortals[name] = true
             end
         end
@@ -303,33 +352,49 @@ local function tryBuyPortal(entry, notifyIfPoor)
         return false
     end
 
-    -- Teleport ke depan gerbang portal (IslandLandings[id].From) sebelum membeli
-    local char = game:GetService("Players").LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    local oldCF = hrp and hrp.CFrame or nil
+    local hrp = getHRP()
+    if not hrp then return false end
 
-    if hrp and okLandings and type(IslandLandings) == "table" then
-        local landing = IslandLandings[entry.id]
-        local gatePos = type(landing) == "table" and (landing.From or landing.Position)
-        if typeof(gatePos) == "Vector3" and (hrp.Position - gatePos).Magnitude > 12 then
-            hrp.CFrame = CFrame.new(gatePos + Vector3.new(0, 4, 0))
-            task.wait(0.25)
+    local positions = getPortalPositions(entry)
+    if #positions == 0 then positions = { false } end
+
+    for _, pos in ipairs(positions) do
+        for attempt = 1, 3 do
+            if unlockedPortals[entry.id] then break end
+            hrp = getHRP()
+            if not hrp then return false end
+
+            if pos then
+                local yOff = ({ 4, 2, 0 })[attempt]
+                hrp.CFrame = CFrame.new(pos + Vector3.new(0, yOff, 0))
+                task.wait(0.3)
+            end
+
+            lastPurchaseError[entry.id] = nil
+            pcall(function()
+                IslandUnlockRequested:FireServer({
+                    Action = "Purchase",
+                    Island = entry.id,
+                })
+            end)
+
+            local t = 0
+            while t < 1.2 and not unlockedPortals[entry.id] and not lastPurchaseError[entry.id] do
+                task.wait(0.1)
+                t = t + 0.1
+            end
+
+            if unlockedPortals[entry.id] then break end
+
+            local err = lastPurchaseError[entry.id]
+            if err and not string.find(string.lower(err), "far") then
+                return false -- error lain (bukan TooFar), stop
+            end
         end
+        if unlockedPortals[entry.id] then break end
     end
 
-    pcall(function()
-        IslandUnlockRequested:FireServer({
-            Action = "Purchase",
-            Island = entry.id,
-        })
-    end)
-
-    -- Tunggu sebentar balasan IslandUnlockResult; kalau belum terbuka baru balik ke oldCF
-    task.wait(0.45)
-    if not unlockedPortals[entry.id] and oldCF and hrp and hrp.Parent then
-        hrp.CFrame = oldCF
-    end
-
+    -- Tidak kembali ke posisi lama; listener otomatis travel masuk pulau
     return unlockedPortals[entry.id] == true
 end
 
@@ -356,7 +421,7 @@ TeleportTab:CreateButton({
 
 TeleportTab:CreateToggle({
     Name = "Auto Buy Selected Portal",
-    Description = "Otomatis buka pulau yang dipilih saat coin cukup",
+    Description = "Teleport ke portal, beli saat coin cukup, lalu masuk pulau",
     Default = false,
     Callback = function(enabled)
         autoBuySelectedPortal = enabled
@@ -376,7 +441,7 @@ TeleportTab:CreateToggle({
 
 TeleportTab:CreateToggle({
     Name = "Auto Buy All / Best Portal",
-    Description = "Otomatis buka semua pulau berurutan saat coin cukup",
+    Description = "Buka semua pulau berurutan saat coin cukup",
     Default = false,
     Callback = function(enabled)
         autoBuyAllPortals = enabled
@@ -406,6 +471,99 @@ TeleportTab:CreateToggle({
                     break
                 end
                 task.wait(autoPortalDelay)
+            end
+        end)
+    end,
+})
+
+--// Custom Locations + Auto Teleport
+TeleportTab:CreateSection("Custom Locations")
+
+-- ✏️ TAMBAHKAN LOKASIMU DI SINI
+local CustomLocations = {
+    { Name = "Spawn", Position = Vector3.new(0, 5, 0) },
+    -- { Name = "Egg Area", Position = Vector3.new(100, 5, -50) },
+}
+
+local LocationOptions, LocationByName = {}, {}
+for _, loc in ipairs(CustomLocations) do
+    table.insert(LocationOptions, loc.Name)
+    LocationByName[loc.Name] = loc
+end
+
+local selectedLocation = LocationOptions[1]
+local autoTeleportEnabled = false
+local autoTeleportDelay = 3
+local autoTeleportCycle = false
+
+local function teleportToPosition(pos)
+    local hrp = getHRP()
+    if hrp and typeof(pos) == "Vector3" then
+        hrp.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0))
+        return true
+    end
+    return false
+end
+
+TeleportTab:CreateDropdown({
+    Name = "Select Location",
+    Options = LocationOptions,
+    Default = selectedLocation,
+    Callback = function(option)
+        selectedLocation = option
+    end,
+})
+
+TeleportTab:CreateButton({
+    Name = "Teleport to Location",
+    Description = "Teleport sekali ke lokasi yang dipilih",
+    Callback = function()
+        local loc = LocationByName[selectedLocation]
+        if loc then teleportToPosition(loc.Position) end
+    end,
+})
+
+TeleportTab:CreateButton({
+    Name = "Copy Current Position",
+    Description = "Copy Vector3 posisi sekarang untuk dimasukkan ke CustomLocations",
+    Callback = function()
+        local hrp = getHRP()
+        if not hrp then return end
+        local p = hrp.Position
+        local str = string.format("Vector3.new(%.1f, %.1f, %.1f)", p.X, p.Y, p.Z)
+        if setclipboard then setclipboard(str) end
+        Window:Notify({ Title = "Position", Content = str, Style = "Success" })
+    end,
+})
+
+TeleportTab:CreateToggle({
+    Name = "Cycle All Locations",
+    Description = "Off: tetap di lokasi terpilih. On: keliling semua lokasi",
+    Default = false,
+    Callback = function(v) autoTeleportCycle = v end,
+})
+
+TeleportTab:CreateToggle({
+    Name = "Auto Teleport",
+    Description = "Teleport berulang ke lokasi custom",
+    Default = false,
+    Callback = function(enabled)
+        autoTeleportEnabled = enabled
+        if not enabled then return end
+        task.spawn(function()
+            while autoTeleportEnabled do
+                if autoTeleportCycle then
+                    for _, loc in ipairs(CustomLocations) do
+                        if not autoTeleportEnabled then break end
+                        teleportToPosition(loc.Position)
+                        task.wait(autoTeleportDelay)
+                    end
+                else
+                    local loc = LocationByName[selectedLocation]
+                    if loc then teleportToPosition(loc.Position) end
+                    task.wait(autoTeleportDelay)
+                end
+                if #CustomLocations == 0 then task.wait(1) end
             end
         end)
     end,
